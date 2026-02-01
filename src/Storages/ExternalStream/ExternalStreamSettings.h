@@ -10,6 +10,7 @@
 
 namespace DB
 {
+
 class ASTStorage;
 
 #define KAFKA_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
@@ -270,5 +271,14 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
 };
 
 using ExternalStreamSettingsPtr = std::unique_ptr<ExternalStreamSettings>;
+
+/// Create TLS context from SHARED_SSL_SERVER_SETTINGS. Return null if SSL is not enabled.
+Poco::Net::Context::Ptr getTLSContext(const ExternalStreamSettingsPtr & settings);
+
+namespace ExternalStream
+{
+/// Parse a stream name in format [db.]stream. If no database is specified, use current database from context.
+StorageID parseStreamName(const String & stream_name, const ContextPtr & context);
+}
 
 }
