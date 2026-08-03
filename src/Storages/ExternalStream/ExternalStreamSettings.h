@@ -3,6 +3,7 @@
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/FormatSettings.h>
 #include <Interpreters/Context.h>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -218,7 +219,6 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "schema_subject_name must be provided when using TopicRecordNameStrategy");
 
             format_settings.kafka_schema_registry.subject_name = fmt::format("{}-{}", topic.value, schema_subject_name.value);
-            format_settings.kafka_schema_registry.consume_single_schema = true;
         }
         else
         {
@@ -228,10 +228,19 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "schema_subject_name must be provided when using {}", subject_name_strategy.value);
 
             format_settings.kafka_schema_registry.subject_name = schema_subject_name.value;
-            format_settings.kafka_schema_registry.consume_single_schema = true;
         }
 
         format_settings.kafka_schema_registry.message_name = schema_message_name.value;
+
+        /// Propagate consume_schema_strategy to the format layer
+        if (consume_schema_strategy.value == "single")
+            format_settings.kafka_schema_registry.consume_schema_strategy = FormatSettings::SchemaStrategy::SINGLE;
+        else if (consume_schema_strategy.value == "all")
+            format_settings.kafka_schema_registry.consume_schema_strategy = FormatSettings::SchemaStrategy::ALL;
+        else if (consume_schema_strategy.value == "raw")
+            format_settings.kafka_schema_registry.consume_schema_strategy = FormatSettings::SchemaStrategy::RAW;
+        else
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid consume_schema_strategy value: {}", consume_schema_strategy.value);
 
         /// Kafka schema registry may have multiple historical schema versions. Allow old data missed some fields and read as default value.
         format_settings.avro.allow_missing_fields = true;

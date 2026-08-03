@@ -20,7 +20,10 @@
 
 #   include <google/protobuf/compiler/parser.h>
 #   include <google/protobuf/descriptor.pb.h>
+#   include <google/protobuf/dynamic_message.h>
 #   include <google/protobuf/io/tokenizer.h>
+#   include <google/protobuf/message.h>
+#   include <google/protobuf/util/json_util.h>
 
 #   include <exception>
 #   include <mutex>
@@ -198,14 +201,15 @@ NamesAndTypesList ProtobufSchemaReader::readSchema()
 }
 
 /// proton: starts
-namespace
-{
 using ConfluentSchemaRegistry = ProtobufConfluentRowInputFormat::SchemaRegistryWithCache;
 
+namespace
+{
 auto & schemaRegistryCache()
 {
     static LRUCache<KafkaSchemaRegistry::CacheKey, ConfluentSchemaRegistry, KafkaSchemaRegistry::CacheHasher> schema_registry_cache(/*max_size_=*/1000);
     return schema_registry_cache;
+}
 }
 
 std::shared_ptr<ConfluentSchemaRegistry> getConfluentSchemaRegistry(const FormatSettings & format_settings)
@@ -233,7 +237,6 @@ std::shared_ptr<ConfluentSchemaRegistry> getConfluentSchemaRegistry(const Format
                 format_settings.protobuf.google_protos_path);
         });
     return schema_registry;
-}
 }
 
 class ProtobufConfluentRowInputFormat::SchemaRegistryWithCache : public google::protobuf::io::ErrorCollector
@@ -489,6 +492,39 @@ private:
     std::mutex dependency_cache_mutex;
     std::unordered_map<String, KafkaSchemaRegistrySchema> dependency_cache TSA_GUARDED_BY(dependency_cache_mutex);
 };
+
+/// Decode a Confluent-wire-format protobuf message and return JSON representation.
+String protobufConfluentToJson(
+    const FormatSettings & format_settings,
+    uint32_t schema_id,
+    const std::vector<int64_t> & indexes,
+    std::string_view payload)
+{
+    auto registry = getConfluentSchemaRegistry(format_settings);
+    const auto * message_descriptor = registry->getMessageType(schema_id, indexes, format_settings.protobuf.collapse_schema_registry_map_entry);
+
+    google::protobuf::DynamicMessageFactory factory;
+    const auto * prototype = factory.GetPrototype(message_descriptor);
+    if (!prototype)
+        throw Exception(ErrorCodes::INVALID_DATA, "Failed to create DynamicMessage prototype for schema_id={}", schema_id);
+
+    std::unique_ptr<google::protobuf::Message> message(prototype->New());
+    if (!message->ParseFromArray(payload.data(), static_cast<int>(payload.size())))
+        throw Exception(ErrorCodes::INVALID_DATA, "Failed to parse protobuf message for schema_id={}", schema_id);
+
+    google::protobuf::util::JsonPrintOptions json_options;
+    json_options.preserve_proto_field_names = true;
+    std::string json_output;
+    auto status = google::protobuf::util::MessageToJsonString(*message, &json_output, json_options);
+    if (!status.ok())
+        throw Exception(
+            ErrorCodes::INVALID_DATA,
+            "Failed to convert protobuf message to JSON for schema_id={}: {}",
+            schema_id,
+            std::string(status.message()));
+
+    return json_output;
+}
 
 ProtobufConfluentRowInputFormat::ProtobufConfluentRowInputFormat(
     ReadBuffer & in_, const Block & header_, Params params_, const FormatSettings & format_settings_)

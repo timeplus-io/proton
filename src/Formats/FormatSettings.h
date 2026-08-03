@@ -348,6 +348,15 @@ struct FormatSettings
     } schema{};
 
     /// proton: starts
+
+     /// Controls how messages with different schema IDs are handled
+    enum class SchemaStrategy : uint8_t
+    {
+        SINGLE,
+        ALL,
+        RAW,
+    };
+
     struct
     {
         bool skip_cert_check = false;

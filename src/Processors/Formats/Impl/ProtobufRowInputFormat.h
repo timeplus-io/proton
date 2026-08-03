@@ -139,7 +139,15 @@ public:
 private:
     FormatSchemaInfo schema_info;
 };
+
+/// Decode a Confluent-wire-format protobuf message (schema ID + message indexes already read)
+/// and return the JSON string representation of the decoded data.
+/// Used by RawConfluentRowInputFormat for consume_schema_strategy is RAW.
+String protobufConfluentToJson(
+    const FormatSettings & format_settings, uint32_t schema_id, const std::vector<int64_t> & indexes, std::string_view payload);
+
 /// proton: ends
 
 }
+
 #endif
