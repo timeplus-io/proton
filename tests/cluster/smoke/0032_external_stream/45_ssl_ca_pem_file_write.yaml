@@ -1,0 +1,53 @@
+description: Verify ssl_ca_pem is written to broker_ca.pem file for Kafka external stream (#12332)
+cluster:
+  - p1k1
+  - p3k1
+steps:
+  - type: kafka
+    name: delete
+    topic: test_ssl_pem
+
+  - type: kafka
+    name: create
+    topic: test_ssl_pem
+    settings:
+      partitions: 1
+      replication: 1
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: drop stream if exists test_ssl_ca_pem
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM test_ssl_ca_pem (dummy string)
+      SETTINGS type='kafka',
+               brokers='k1:9092',
+               topic='test_ssl_pem',
+               ssl_ca_pem='DUMMY-TEST-CA-CERT-12345';
+
+  - type: wait
+    time: 1
+
+  - name: verify_pem_file
+    type: command
+    node: [p1]
+    shell: |
+      uuid=$(timeplusd client -h 127.1 -q "select uuid from system.tables where name='test_ssl_ca_pem'")
+      [ -n "$uuid" ] || { echo "FAIL: stream UUID not found"; exit 1; }
+
+      pem_file=$(find /var/lib /tmp -name "broker_ca.pem" -path "*external_streams*${uuid}*" 2>/dev/null | head -1)
+      [ -n "$pem_file" ] || { echo "FAIL: broker_ca.pem file not found"; exit 1; }
+
+      content=$(cat "$pem_file")
+      if [ "$content" = "DUMMY-TEST-CA-CERT-12345" ]; then
+        echo "OK: broker_ca.pem written correctly"
+      else
+        echo "FAIL: broker_ca.pem content mismatch, got: $content"
+        exit 1
+      fi

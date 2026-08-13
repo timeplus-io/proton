@@ -245,6 +245,7 @@ DB::Kafka::Conf Kafka::createConf(KafkaExternalStreamSettings settings_)
         WriteBufferFromFile wb{broker_ca_file};
         wb.write(ca_pem.data(), ca_pem.size());
         settings_.ssl_ca_cert_file = broker_ca_file;
+        wb.finalize();
     }
     return createConfFromSettings(settings_);
 }
