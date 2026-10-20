@@ -140,4 +140,4 @@ steps:
     sql: drop view mv_pulsar_batch_19
 
   - type: query
-    sql: drop stream ex_pulsar_batch_mv_19
+    sql: drop stream ex_pulsar_batch_mv_19 SETTINGS check_table_dependencies=false

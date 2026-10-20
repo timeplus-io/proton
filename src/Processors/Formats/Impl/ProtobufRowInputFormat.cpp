@@ -9,21 +9,22 @@
 #   include <IO/WriteBufferFromFile.h>
 
 /// proton: starts
-#   include <Formats/FormatSettings.h>
-#   include <Formats/KafkaSchemaRegistry.h>
-#   include <Formats/KafkaSchemaRegistryForProtobuf.h>
-#   include <Formats/KafkaSchemaRegistryReferences.h>
-#   include <IO/VarInt.h>
-#   include <base/defines.h>
-#   include <Common/LRUCache.h>
-#   include <Common/SharedLockGuard.h>
+#include <Formats/FormatSettings.h>
+#include <Formats/KafkaSchemaRegistry.h>
+#include <Formats/KafkaSchemaRegistryForProtobuf.h>
+#include <Formats/KafkaSchemaRegistryReferences.h>
+#include <IO/VarInt.h>
+#include <Processors/Formats/Impl/RawConfluentRowInputFormat.h>
+#include <base/defines.h>
+#include <Common/LRUCache.h>
+#include <Common/SharedLockGuard.h>
 
-#   include <google/protobuf/compiler/parser.h>
-#   include <google/protobuf/descriptor.pb.h>
-#   include <google/protobuf/dynamic_message.h>
-#   include <google/protobuf/io/tokenizer.h>
-#   include <google/protobuf/message.h>
-#   include <google/protobuf/util/json_util.h>
+#include <google/protobuf/compiler/parser.h>
+#include <google/protobuf/descriptor.pb.h>
+#include <google/protobuf/dynamic_message.h>
+#include <google/protobuf/io/tokenizer.h>
+#include <google/protobuf/message.h>
+#include <google/protobuf/util/json_util.h>
 
 #include <exception>
 #include <mutex>
@@ -160,16 +161,19 @@ void registerInputFormatProtobuf(FormatFactory & factory)
                 if (use_schema_registry)
                 {
                     if (!settings.schema.format_schema.empty())
-                        throw Exception(
-                            ErrorCodes::INVALID_SETTING_VALUE, "kafka_schema_registry_url and format_schema cannot be used at the same time");
-
+                        throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "kafka_schema_registry_url and format_schema cannot be used at the same time");
+                        
                     if (with_length_delimiter)
                         throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "kafka_schema_registry_url only supported in ProtobufSingle");
+
+                    /// When consume_schema_strategy is 'raw', decode the message by its schema and JSONify to string
+                    if (settings.kafka_schema_registry.consume_schema_strategy == FormatSettings::SchemaStrategy::RAW)
+                        return std::make_shared<RawConfluentRowInputFormat>(sample, buf, params, settings, "ProtobufSingle");
 
                     return std::make_shared<ProtobufConfluentRowInputFormat>(buf, sample, std::move(params), settings);
                 }
                 /// proton: ends
-
+                
                 return std::make_shared<ProtobufRowInputFormat>(
                     buf,
                     sample,
@@ -178,7 +182,7 @@ void registerInputFormatProtobuf(FormatFactory & factory)
                     with_length_delimiter,
                     settings.protobuf.input_flatten_google_wrappers,
                     settings.protobuf.google_protos_path);
-            });
+        });
         factory.markFormatSupportsSubsetOfColumns(with_length_delimiter ? "Protobuf" : "ProtobufSingle");
     }
 }

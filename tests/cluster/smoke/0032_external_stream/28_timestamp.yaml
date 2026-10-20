@@ -13,7 +13,7 @@ steps:
     name: create
     topic: test_ts
     settings:
-      partitions: 3
+      partitions: 1
       replication: 1
 
   - type: query

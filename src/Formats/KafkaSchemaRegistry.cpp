@@ -2,8 +2,6 @@
 #include <base/defines.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
-#include <format>
-
 #include <IO/WriteHelpers.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
@@ -15,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <format>
 #include <optional>
 #include <sstream>
 
