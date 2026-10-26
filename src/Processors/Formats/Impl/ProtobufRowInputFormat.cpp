@@ -25,12 +25,13 @@
 #   include <google/protobuf/message.h>
 #   include <google/protobuf/util/json_util.h>
 
-#   include <exception>
-#   include <mutex>
-#   include <shared_mutex>
-#   include <span>
-#   include <unordered_map>
-#   include <vector>
+#include <exception>
+#include <mutex>
+#include <shared_mutex>
+#include <span>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 /// proton: ends
 
 namespace DB
@@ -262,12 +263,6 @@ public:
         throw Exception(ErrorCodes::INVALID_DATA, "Failed to parse schema, line={}, column={}, message={}", line, column, message);
     }
 
-    /// Get schema ID for the latest version of a subject
-    UInt32 getSchemaIdForSubject(const String & subject)
-    {
-        return registry.fetchLatestSchemaForSubject(subject).id;
-    }
-
     /// Get message type from latest subject schema. `message_name` picks a top-level message when
     /// the schema defines more than one; empty means the first one.
     const google::protobuf::Descriptor *
@@ -276,18 +271,10 @@ public:
         /// The latest version of a subject may change over time, so it is re-fetched every time;
         /// buildSchema() then short-circuits when that version is already in its pool.
         auto latest = registry.fetchLatestSchemaForSubject(subject);
-        const auto file_name = std::to_string(latest.id);
-
-        /// Resolve the references before taking the mutex: it performs registry requests, and
-        /// holding the mutex across them would stall every other reader sharing this cache.
-        auto closure = resolveSchemaClosure(latest);
-        const auto * fd = buildSchema(file_name, latest, closure, collapse_map_entry_);
-        if (message_name.empty())
-            return fd->message_type(0);
 
         try
         {
-            return findMessageType(*fd, message_name);
+            return resolveMessageType(latest, message_name, collapse_map_entry_);
         }
         catch (Exception & e)
         {
@@ -343,6 +330,23 @@ public:
     }
 
 private:
+    /// Resolves the top-level message named `message_name` (the first message when the name is
+    /// empty) in an already fetched schema. Must be called without `mutex` held.
+    const google::protobuf::Descriptor *
+    resolveMessageType(const KafkaSchemaRegistrySchema & schema, const String & message_name, bool collapse_map_entry_)
+    {
+        const auto file_name = std::to_string(schema.id);
+
+        /// Resolve the references before taking the mutex: it performs registry requests, and
+        /// holding the mutex across them would stall every other reader sharing this cache.
+        auto closure = resolveSchemaClosure(schema);
+        const auto * fd = buildSchema(file_name, schema, closure, collapse_map_entry_);
+        if (message_name.empty())
+            return fd->message_type(0);
+
+        return findMessageType(*fd, message_name);
+    }
+
     const google::protobuf::FileDescriptor * getSchema(uint32_t id, bool collapse_map_entry_)
     {
         const auto file_name = std::to_string(id);
@@ -597,8 +601,20 @@ bool ProtobufConfluentRowInputFormat::readRow(MutableColumns & columns, RowReadE
 
     const auto & header = getPort().getHeader();
 
+    const auto * message_descriptor = registry->getMessageType(schema_id, indexes, collapse_map_entry);
+
+    /// A schema may define more than one top-level message, and the message indexes of the frame
+    /// select which one the payload holds. When they resolve to another message than the one the
+    /// stream's columns come from, the payload cannot be decoded into those columns, so skip it
+    /// like any other message that does not match the stream's schema.
+    if (target_message_full_name.has_value() && message_descriptor->full_name() != *target_message_full_name)
+    {
+        in->tryIgnore(in->available());
+        return false;
+    }
+
     ProtobufReader reader{*in};
-    ProtobufSchemas::DescriptorHolder descriptor{/*importer_=*/nullptr, registry->getMessageType(schema_id, indexes, collapse_map_entry)};
+    ProtobufSchemas::DescriptorHolder descriptor{/*importer_=*/nullptr, message_descriptor};
     auto serializer = ProtobufSerializer::create(
         header.getNames(),
         header.getDataTypes(),

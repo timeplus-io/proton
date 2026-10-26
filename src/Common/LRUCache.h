@@ -7,22 +7,13 @@
 #include <mutex>
 #include <atomic>
 
+#include <Common/ICachePolicy.h>
 #include <Common/logger_useful.h>
 #include <base/defines.h>
 
 
 namespace DB
 {
-
-template <typename T>
-struct TrivialWeightFunction
-{
-    size_t operator()(const T &) const
-    {
-        return 1;
-    }
-};
-
 
 /// Thread-safe cache that evicts entries which are not used for a long time.
 /// WeightFunction is a functor that takes Mapped as a parameter and returns "weight" (approximate size)
