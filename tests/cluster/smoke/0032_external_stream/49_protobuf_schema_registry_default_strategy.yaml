@@ -1,0 +1,219 @@
+tags:
+- protobuf
+- schema-registry
+
+description: |
+  A Kafka external stream with a schema registry that does not set consume_schema_strategy must use
+  the default strategy, 'all': every message is decoded by its own schema ID and mapped to the
+  stream's columns by name, even when that schema ID is registered under a subject other than the
+  stream's. With 'single', frames whose ID is not a registered version of the stream's subject are
+  skipped, so the same topic yields only the frames of the stream's subject.
+
+  This pins the default value (changed to 'all' by #12496) by contrasting both strategies on one
+  topic.
+
+  One topic can mix record types registered under different subjects (RecordNameStrategy). The two
+  schemas below define the same columns, so a frame of either decodes into `(name, uid)`.
+
+  Steps:
+    1. create kafka topic
+    2. register the topic subject `proto-default49-value` and an unrelated subject
+       `other-default49-value`; different schema text gives them different schema IDs
+    3. create two streams over the topic with the same columns: one omits consume_schema_strategy
+       (default 'all'), the other sets 'single'
+    4. produce two frames with the topic subject's ID and two with the other subject's ID
+    5. assert the default stream returns all four rows
+    6. assert the 'single' stream returns only the two topic-subject rows
+    7. assert count() follows the rule: 4 for the default stream, 2 for 'single'
+
+cluster:
+- p1k1
+- p3k1
+
+steps:
+  # kafka topic: drop and create
+  - type: kafka
+    name: delete
+    topic: proto-default49
+
+  - type: kafka
+    name: create
+    topic: proto-default49
+    settings:
+      partitions: 1
+      replication: 1
+  - type: wait
+    time: 1
+
+  # kafka schema registry: drop both subjects
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/proto-default49-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/proto-default49-value?permanent=true"
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/other-default49-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/other-default49-value?permanent=true"
+  - type: wait
+    time: 1
+
+  # The stream's subject: derives from the topic by default (TopicNameStrategy).
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/proto-default49-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref49a; message User { string name = 1; uint32 uid = 2; }"}'
+
+  # A second subject with a different schema text, so it gets a different global schema ID.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/other-default49-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref49b; message User { string name = 1; uint32 uid = 2; }"}'
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_default49;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_default49_single;
+
+  - type: wait
+    time: 1
+
+  # No consume_schema_strategy: the stream must use the default, 'all'.
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_default49 (name string, uid uint32)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-default49',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081';
+
+  # Same stream, but pinned to the filtering strategy: only ids of the topic subject are accepted.
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_default49_single (name string, uid uint32)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-default49',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      consume_schema_strategy = 'single';
+
+  - type: wait
+    time: 2
+
+  # Frames of the topic subject (`--schema-id topic`).
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"name":"alice","uid":1}' '{"name":"bob","uid":2}' \
+      | rpk topic produce proto-default49 \
+          --schema-id topic \
+          --schema-type ref49a.User \
+          -f '%v{json}\n' \
+          --compression none
+
+  # Frames of the second subject: encode with its explicit schema ID.
+  - type: command
+    node: [k1]
+    shell: |
+      SCHEMA_ID=$(curl -s http://localhost:8081/subjects/other-default49-value/versions/latest | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '%s\n' '{"name":"carol","uid":3}' '{"name":"dave","uid":4}' \
+      | rpk topic produce proto-default49 \
+          --schema-id "$SCHEMA_ID" \
+          --schema-type ref49b.User \
+          -f '%v{json}\n' \
+          --compression none
+  - type: wait
+    time: 1
+
+  - type: stream
+    name: external-stream-49-default
+    query: select name, uid from proto_default49 settings seek_to='earliest';
+    schema:
+      - name: name
+        type: string
+      - name: uid
+        type: uint32
+
+  - type: stream
+    name: external-stream-49-single
+    query: select name, uid from proto_default49_single settings seek_to='earliest';
+    schema:
+      - name: name
+        type: string
+      - name: uid
+        type: uint32
+
+  - type: wait
+    time: 3
+
+  # The default 'all' decodes the frames of both subjects.
+  - type: check
+    target_name: external-stream-49-default
+    expected_result:
+      - ['alice', 1]
+      - ['bob', 2]
+      - ['carol', 3]
+      - ['dave', 4]
+
+  # 'single' skips the frames whose id is not registered under the stream's subject.
+  - type: check
+    target_name: external-stream-49-single
+    expected_result:
+      - ['alice', 1]
+      - ['bob', 2]
+
+  # Under 'all' every message yields one row, so the watermark fast path is consistent: 4. For
+  # 'single' the decode pipeline filters, so count() must report 2 rather than the raw 4 messages.
+  - type: stream
+    name: external-stream-49-default-count
+    query: select count() as cnt from table(proto_default49)
+    schema:
+      - name: cnt
+        type: uint64
+
+  - type: stream
+    name: external-stream-49-single-count
+    query: select count() as cnt from table(proto_default49_single)
+    schema:
+      - name: cnt
+        type: uint64
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-49-default-count
+    expected_result:
+      - [4]
+
+  - type: check
+    target_name: external-stream-49-single-count
+    expected_result:
+      - [2]
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_default49;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_default49_single;

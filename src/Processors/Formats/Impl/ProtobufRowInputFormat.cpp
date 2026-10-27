@@ -293,6 +293,21 @@ public:
         }
     }
 
+    /// The schema ID of the latest version of `subject` and the full name of the message the
+    /// stream consumes: `message_name` in that schema, or its first message when the name is
+    /// empty. Both are resolved with a single registry request, so the caller can skip messages
+    /// whose schema ID matches but whose message indexes resolve to another top-level message.
+    std::pair<UInt32, String> getTargetSchemaAndMessage(const String & subject, const String & message_name, bool collapse_map_entry_)
+    {
+        auto latest = registry.fetchLatestSchemaForSubject(subject);
+        const auto * descriptor = resolveMessageType(latest, message_name, collapse_map_entry_);
+        return {latest.id, descriptor->full_name()};
+    }
+
+    /// Whether `schema_id` is the id of some registered version of `subject`. Used by
+    /// consume_schema_strategy='single' to accept a subject's older schema versions as well.
+    bool isSchemaIdOfSubject(const String & subject, UInt32 schema_id) const { return registry.isSchemaIdOfSubject(schema_id, subject); }
+
     const google::protobuf::Descriptor * getMessageType(uint32_t schema_id, const std::vector<Int64> & indexes, bool collapse_map_entry_)
     {
         if (indexes.empty())
@@ -482,6 +497,14 @@ ProtobufConfluentRowInputFormat::ProtobufConfluentRowInputFormat(
     , collapse_map_entry(format_settings_.protobuf.collapse_schema_registry_map_entry)
     , registry(getConfluentSchemaRegistry(format_settings_))
 {
+    if (format_settings_.kafka_schema_registry.consume_schema_strategy == FormatSettings::SchemaStrategy::SINGLE)
+    {
+        target_subject = format_settings_.kafka_schema_registry.subject_name;
+        auto [schema_id, message_full_name] = registry->getTargetSchemaAndMessage(
+            format_settings_.kafka_schema_registry.subject_name, format_settings_.kafka_schema_registry.message_name, collapse_map_entry);
+        target_schema_id = schema_id;
+        target_message_full_name = std::move(message_full_name);
+    }
 }
 
 bool ProtobufConfluentRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & row_read_extension)
@@ -490,6 +513,19 @@ bool ProtobufConfluentRowInputFormat::readRow(MutableColumns & columns, RowReadE
         return false;
 
     auto schema_id = KafkaSchemaRegistry::readSchemaId(*in);
+
+    if (target_schema_id.has_value() && target_schema_id.value() != schema_id)
+    {
+        /// A subject can have more than one registered version: accept every frame whose schema id
+        /// belongs to the stream's subject, not only the id of its latest version, so a compatible
+        /// schema evolution does not orphan the data written before it. Ids of another subject
+        /// still do not match the stream's schema.
+        if (!registry->isSchemaIdOfSubject(target_subject, schema_id))
+        {
+            in->tryIgnore(in->available());
+            return false;
+        }
+    }
 
     Int64 indexes_count = 0;
     readVarInt(indexes_count, *in);

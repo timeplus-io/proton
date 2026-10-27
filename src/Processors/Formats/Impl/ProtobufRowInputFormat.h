@@ -102,6 +102,13 @@ private:
     bool flatten_google_wrappers {false};
     bool collapse_map_entry {true};
     std::shared_ptr<SchemaRegistryWithCache> registry;
+    /// Set when consume_schema_strategy is 'single': the subject whose registered schema versions
+    /// the stream consumes, the id of its latest version (fast path), and the message the stream
+    /// consumes. Messages of another subject, and messages resolving to another top-level message
+    /// of an accepted schema, are skipped.
+    String target_subject;
+    std::optional<UInt32> target_schema_id;
+    std::optional<String> target_message_full_name;
     std::vector<size_t> missing_column_indices;
 };
 

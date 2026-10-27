@@ -272,7 +272,7 @@ KafkaSchemaRegistrySchema KafkaSchemaRegistry::fetchLatestSchemaForSubject(const
     }
 }
 
-std::vector<KafkaSchemaRegistryReference> KafkaSchemaRegistry::fetchReferencesBySchemaId(UInt32 id, const String & expected_schema) const
+std::vector<KafkaSchemaRegistrySubjectVersion> KafkaSchemaRegistry::fetchSubjectVersionsBySchemaId(UInt32 id) const
 {
     std::vector<KafkaSchemaRegistrySubjectVersion> candidates;
     try
@@ -297,6 +297,63 @@ std::vector<KafkaSchemaRegistryReference> KafkaSchemaRegistry::fetchReferencesBy
         throw Exception(Exception::CreateFromPocoTag{}, e);
     }
 
+    return candidates;
+}
+
+bool KafkaSchemaRegistry::isSchemaIdOfSubject(UInt32 id, const String & subject_name) const
+{
+    /// getOrSet() propagates an exception from the load and caches nothing in that case, so a
+    /// registry outage can never be stored as "not a member". It also collapses concurrent lookups
+    /// of the same id into one request, and does not hold the cache mutex while loading.
+    auto [belongs, _] = subject_schema_ids.getOrSet(KafkaSchemaRegistrySubjectSchemaId{subject_name, id}, [&] {
+        return std::make_shared<bool>(fetchSchemaIdBelongsToSubject(id, subject_name));
+    });
+
+    return *belongs;
+}
+
+bool KafkaSchemaRegistry::fetchSchemaIdBelongsToSubject(UInt32 id, const String & subject_name) const
+{
+    std::optional<bool> belongs;
+
+    /// One request answers which subjects registered the id. Registries older than Confluent 7.0
+    /// do not implement the endpoint, so fall back to listing the subject's versions and
+    /// comparing their ids.
+    try
+    {
+        belongs = schemaIdBelongsToSubject(fetchSubjectVersionsBySchemaId(id), subject_name);
+    }
+    catch (const Poco::Exception &)
+    {
+        /// Leave `belongs` unset; the per-version lookup below is authoritative anyway. If the
+        /// registry itself is unavailable, that lookup fails too and the error is propagated.
+    }
+
+    if (!belongs.has_value())
+    {
+        belongs = false;
+        for (auto version : fetchSubjectVersions(subject_name))
+        {
+            if (fetchSchemaForSubject(subject_name, version).id == id)
+            {
+                belongs = true;
+                break;
+            }
+        }
+    }
+
+    LOG_DEBUG(logger, "Schema id {} belongs to subject '{}': {}", id, subject_name, *belongs);
+    return *belongs;
+}
+
+bool schemaIdBelongsToSubject(const std::vector<KafkaSchemaRegistrySubjectVersion> & candidates, const String & subject)
+{
+    return std::any_of(candidates.begin(), candidates.end(), [&subject](const auto & candidate) { return candidate.first == subject; });
+}
+
+std::vector<KafkaSchemaRegistryReference> KafkaSchemaRegistry::fetchReferencesBySchemaId(UInt32 id, const String & expected_schema) const
+{
+    auto candidates = fetchSubjectVersionsBySchemaId(id);
     if (candidates.empty())
         throw Exception(
             ErrorCodes::RESOURCE_NOT_FOUND, "Cannot resolve schema references: no subject is registered for schema id {}", id);
@@ -304,6 +361,36 @@ std::vector<KafkaSchemaRegistryReference> KafkaSchemaRegistry::fetchReferencesBy
     return selectSubjectOwningSchema(candidates, expected_schema, [this](const String & subject, UInt32 version)
                                      { return fetchSchemaForSubject(subject, version); })
         .references;
+}
+
+std::vector<UInt32> KafkaSchemaRegistry::fetchSubjectVersions(const String & subject_name) const
+{
+    try
+    {
+        try
+        {
+            LOG_TRACE(logger, "Fetching subject versions for {}", subject_name);
+            auto versions = getJSON(std::format("subjects/{}/versions", subject_name)).extract<Poco::JSON::Array::Ptr>();
+            std::vector<UInt32> result;
+            result.reserve(versions->size());
+            for (UInt32 i = 0; i < versions->size(); ++i)
+                result.push_back(versions->getElement<UInt32>(i));
+            return result;
+        }
+        catch (const Exception &)
+        {
+            throw;
+        }
+        catch (const Poco::Exception & e)
+        {
+            throw Exception(Exception::CreateFromPocoTag{}, e);
+        }
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(std::format("while fetching subject versions for {}", subject_name));
+        throw;
+    }
 }
 
 KafkaSchemaRegistrySchema selectSubjectOwningSchema(
@@ -331,30 +418,10 @@ KafkaSchemaRegistrySchema selectSubjectOwningSchema(
 
 UInt32 KafkaSchemaRegistry::fetchLatestSubjectVersion(const String & subject_name) const
 {
-    try
-    {
-        try
-        {
-            LOG_TRACE(logger, "Fetching subject versions for {}", subject_name);
-            auto versions = getJSON(std::format("subjects/{}/versions", subject_name)).extract<Poco::JSON::Array::Ptr>();
-            if (versions->size() == 0)
-                throw Exception(ErrorCodes::RESOURCE_NOT_FOUND, "Subject '{}' has no schema versions", subject_name);
-            return versions->getElement<UInt32>(static_cast<UInt32>(versions->size()) - 1);
-        }
-        catch (const Exception &)
-        {
-            throw;
-        }
-        catch (const Poco::Exception & e)
-        {
-            throw Exception(Exception::CreateFromPocoTag{}, e);
-        }
-    }
-    catch (Exception & e)
-    {
-        e.addMessage(std::format("while fetching subject versions for {}", subject_name));
-        throw;
-    }
+    auto versions = fetchSubjectVersions(subject_name);
+    if (versions.empty())
+        throw Exception(ErrorCodes::RESOURCE_NOT_FOUND, "Subject '{}' has no schema versions", subject_name);
+    return versions.back();
 }
 
 UInt32 KafkaSchemaRegistry::readSchemaId(ReadBuffer & in)

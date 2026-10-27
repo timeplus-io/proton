@@ -1,9 +1,10 @@
 #pragma once
 
+#include <Common/LRUCache.h>
+#include <Common/Logger.h>
 #include <Common/SipHash.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
-#include <Common/Logger.h>
 
 #include <Poco/Dynamic/Var.h>
 #include <Poco/Net/Context.h>
@@ -41,6 +42,26 @@ struct KafkaSchemaRegistrySchema
 /// A subject and a version of it.
 using KafkaSchemaRegistrySubjectVersion = std::pair<String, UInt32>;
 
+/// Key of the isSchemaIdOfSubject() answer cache: a subject and a global schema id.
+struct KafkaSchemaRegistrySubjectSchemaId
+{
+    String subject;
+    UInt32 id;
+
+    bool operator==(const KafkaSchemaRegistrySubjectSchemaId & rhs) const = default;
+};
+
+struct KafkaSchemaRegistrySubjectSchemaIdHasher
+{
+    size_t operator()(const KafkaSchemaRegistrySubjectSchemaId & key) const
+    {
+        SipHash hash;
+        hash.update(key.subject);
+        hash.update(key.id);
+        return hash.get64();
+    }
+};
+
 /// Fetches one (subject, version). Injected so the selection below can be tested without HTTP.
 using KafkaSchemaRegistrySubjectFetcher = std::function<KafkaSchemaRegistrySchema(const String & subject, UInt32 version)>;
 
@@ -54,6 +75,9 @@ KafkaSchemaRegistrySchema selectSubjectOwningSchema(
     const std::vector<KafkaSchemaRegistrySubjectVersion> & candidates,
     const String & expected_schema,
     const KafkaSchemaRegistrySubjectFetcher & fetch);
+
+/// Whether `subject` is one of the subjects which registered a schema id.
+bool schemaIdBelongsToSubject(const std::vector<KafkaSchemaRegistrySubjectVersion> & candidates, const String & subject);
 
 /// A helper class helps working with Kafka schema registry.
 class KafkaSchemaRegistry final
@@ -113,6 +137,23 @@ public:
     /// Fetches the latest version of a schema registered under the given subject.
     KafkaSchemaRegistrySchema fetchLatestSchemaForSubject(const String & subject) const;
 
+    /// Fetches all versions of a subject, in ascending order.
+    std::vector<UInt32> fetchSubjectVersions(const String & subject_name) const;
+
+    /// Fetches all (subject, version) pairs which registered the given global schema id.
+    /// Registries older than Confluent 7.0 do not implement this endpoint and fail instead, see
+    /// isSchemaIdOfSubject().
+    std::vector<KafkaSchemaRegistrySubjectVersion> fetchSubjectVersionsBySchemaId(UInt32 id) const;
+
+    /// Whether `id` is the id of some registered version of `subject`.
+    ///
+    /// Schema ids are immutable, so the answer is cached per (subject, id). This lets
+    /// `consume_schema_strategy='single'` accept a subject's older versions as well instead of
+    /// only its latest one: after a compatible schema evolution, frames produced before the
+    /// evolution stay readable. A registry failure is propagated and never turns into a cached
+    /// "no", otherwise an outage would silently skip messages.
+    bool isSchemaIdOfSubject(UInt32 id, const String & subject_name) const;
+
     /// Fallback for registries which do not report `references` in the response of
     /// `GET /schemas/ids/{id}`. Looks up a subject/version owning the given schema id and reads
     /// the references from there.
@@ -124,6 +165,16 @@ public:
 
 private:
     UInt32 fetchLatestSubjectVersion(const String & subject_name) const;
+
+    /// Uncached lookup behind isSchemaIdOfSubject().
+    bool fetchSchemaIdBelongsToSubject(UInt32 id, const String & subject_name) const;
+
+    /// Cached isSchemaIdOfSubject() answers, keyed by (subject, schema id). Schema ids are immutable,
+    /// so an evicted answer only costs a re-lookup. The cache is bounded because the ids come from
+    /// the wire: a topic can present an unbounded number of distinct ids and memory must not grow
+    /// with them.
+    mutable LRUCache<KafkaSchemaRegistrySubjectSchemaId, bool, KafkaSchemaRegistrySubjectSchemaIdHasher> subject_schema_ids{
+        /*max_size_=*/1000};
 
     /// Performs `GET <base_url>/<relative_path>` with the configured credentials and TLS settings
     /// and returns the parsed JSON body.

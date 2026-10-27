@@ -203,6 +203,9 @@ private:
     std::unique_ptr<AvroInputStreamReadBufferAdapter> input_stream;
     avro::DecoderPtr decoder;
     FormatSettings format_settings;
+    /// Set when consume_schema_strategy is 'single': the subject whose registered schema versions
+    /// are accepted, and the id of its latest version (fast path).
+    String target_subject;
     std::optional<UInt32> target_schema_id;
 };
 

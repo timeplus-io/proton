@@ -959,8 +959,9 @@ AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
 
     if (format_settings.kafka_schema_registry.consume_single_schema)
     {
-        auto schema = schema_registry->getSchemaForSubject(format_settings.kafka_schema_registry.subject_name);
-        target_schema_id = schema.first; 
+        target_subject = format_settings.kafka_schema_registry.subject_name;
+        auto schema = schema_registry->getSchemaForSubject(target_subject);
+        target_schema_id = schema.first;
     }
 }
 
@@ -997,9 +998,11 @@ bool AvroConfluentRowInputFormat::readRow(MutableColumns & columns, RowReadExten
     SchemaId schema_id = KafkaSchemaRegistry::readSchemaId(*in);
     if (target_schema_id.has_value() && target_schema_id.value() != schema_id)
     {
-        /// Skip record with non-target schema id, we assume in a single io stream, there is no mixed schema records 
-        in->tryIgnore(in->available());
-        return false;
+        if (!schema_registry->isSchemaIdOfSubject(schema_id, target_subject))
+        {
+            in->tryIgnore(in->available());
+            return false;
+        }
     }
 
     const auto & deserializer = getOrCreateDeserializer(schema_id);

@@ -352,7 +352,7 @@ struct FormatSettings
     {
         bool skip_cert_check = false;
         bool force_refresh_schema = false;
-        bool consume_single_schema = false; /// In one topic, there may be multiple mixed schema records (RecordNameStrategy for Avro for example)
+        SchemaStrategy consume_schema_strategy = SchemaStrategy::ALL;
         std::string url;
         std::string credentials;
         std::string private_key_file;

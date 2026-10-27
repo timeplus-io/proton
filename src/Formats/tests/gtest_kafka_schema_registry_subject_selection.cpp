@@ -127,3 +127,33 @@ TEST(KafkaSchemaRegistrySubjectSelection, ChosenSchemaCarriesItsReferences)
     EXPECT_EQ(chosen.references.front().subject, "other");
     EXPECT_EQ(chosen.references.front().version, 3u);
 }
+
+/// consume_schema_strategy='single' accepts every version registered under the stream's subject.
+/// An id registered under another subject of the same topic must still be treated as not matching.
+TEST(KafkaSchemaRegistrySubjectSelection, SchemaIdBelongsToSubject)
+{
+    const std::vector<KafkaSchemaRegistrySubjectVersion> candidates{{"orders-value", 1}, {"orders-value", 2}};
+
+    EXPECT_TRUE(schemaIdBelongsToSubject(candidates, "orders-value"));
+    EXPECT_FALSE(schemaIdBelongsToSubject(candidates, "orders-other-value"));
+    EXPECT_FALSE(schemaIdBelongsToSubject({}, "orders-value"));
+}
+
+/// A registry outage must propagate instead of being cached as "not a member": a cached "no" would
+/// silently skip every frame of the subject and reintroduce #12495. The constructor makes no
+/// connection, so an unreachable URL reaches both lookup paths.
+TEST(KafkaSchemaRegistrySubjectSelection, RegistryFailureIsNotCached)
+{
+    KafkaSchemaRegistry registry(
+        "http://127.0.0.1:1",
+        /* credentials = */ "",
+        /* private_key_file = */ "",
+        /* certificate_file = */ "",
+        /* ca_location = */ "",
+        /* skip_cert_check = */ false);
+
+    /// The id-level lookup fails, then the per-version fallback fails too; the error propagates.
+    EXPECT_THROW(registry.isSchemaIdOfSubject(1, "orders-value"), Exception);
+    /// A failure cached by the first call would return false here instead of throwing.
+    EXPECT_THROW(registry.isSchemaIdOfSubject(1, "orders-value"), Exception);
+}
