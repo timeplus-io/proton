@@ -25,7 +25,7 @@ class ASTStorage;
     M(String, schema_subject_name, "", "Avro / Protobuf schema subject name in registry. Used to fetch schema in the registry when writing", 0) \
     M(String, schema_message_name, "", "Protobuf only. Which message the stream's columns are inferred from when a registry schema defines more than one. Accepts the top-level message name, or its fully qualified name. Defaults to the first message of the schema", 0) \
     M(String, subject_name_strategy, "", "Avro / Protobuf subject name strategy in registry. Default is TopicNameStrategy if not configured. RecordNameStrategy, TopicRecordNameStrategy can be used to mix different type of records in the same topic", 0) \
-    M(String, consume_schema_strategy, "all", "Controls how Kafka messages that do not match the stream's schema are handled. 'single': Only consume messages whose schema ID is a registered version of the subject identified by schema_subject_name and subject_name_strategy, and whose message is the one selected by schema_message_name. All versions of the subject's schema are accepted, so frames written before a compatible schema evolution stay readable; messages of other subjects and other top-level messages of the same schema are silently skipped. 'all' (default): Decode all messages by their schema ID, mapping fields to stream columns by name. 'raw': Decode each message by its schema ID and then JSONify the key/value pairs into a single String column.", 0) \
+    M(String, consume_schema_strategy, "", "Controls how Kafka messages that do not match the stream's schema are handled. Empty (default) resolves to 'all' when subject_name_strategy is unset or TopicNameStrategy, and to 'single' for any other subject_name_strategy (RecordNameStrategy, TopicRecordNameStrategy or a custom strategy). 'single': Only consume messages whose schema ID is a registered version of the subject identified by schema_subject_name and subject_name_strategy, and whose message is the one selected by schema_message_name. All versions of the subject's schema are accepted, so frames written before a compatible schema evolution stay readable; messages of other subjects and other top-level messages of the same schema are silently skipped. 'all': Decode all messages by their schema ID, mapping fields to stream columns by name. 'raw': Decode each message by its schema ID and then JSONify the key/value pairs into a single String column.", 0) \
     M(String, properties, "", "A semi-colon-separated key-value pairs for configuring the kafka client used by the external stream. A key-value pair is separated by a equal sign. Example: 'client.id=my-client-id;group.id=my-group-id'. Note, not all properties are supported, please check the document for supported properties.", 0) \
     M(UInt64, poll_waittime_ms, 500, "How long (in milliseconds) should poll waits.", 0) \
     M(String, sharding_expr, "", "An expression which will be evaluated on each row of data returned by the query to calculate the an integer which will be used to determine the ID of the partition to which the row of data will be sent. If not set, data are sent to any partition randomly.", 0) \
@@ -184,6 +184,25 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
         return settings;
     }
 
+    /// Resolve `consume_schema_strategy`, taking its implicit default into account.
+    ///
+    /// The setting is empty unless it is explicitly set. Before the setting existed, the implicit
+    /// filter was tied to the subject name strategy: an explicit subject (RecordNameStrategy,
+    /// TopicRecordNameStrategy or a custom strategy) meant "consume only that subject's record
+    /// type", while TopicNameStrategy derives the subject from the topic and never filtered. Keep
+    /// that mapping as the default so that upgrading does not silently change what a stream ingests
+    /// (#12500). An explicit value always wins.
+    String getEffectiveConsumeSchemaStrategy() const
+    {
+        if (!consume_schema_strategy.value.empty())
+            return consume_schema_strategy.value;
+
+        if (subject_name_strategy.value.empty() || subject_name_strategy.value == "TopicNameStrategy")
+            return "all";
+
+        return "single";
+    }
+
     FormatSettings getFormatSettings(const ContextPtr & context) const
     {
         FormatFactorySettings settings {};
@@ -233,14 +252,15 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
         format_settings.kafka_schema_registry.message_name = schema_message_name.value;
 
         /// Propagate consume_schema_strategy to the format layer
-        if (consume_schema_strategy.value == "single")
+        const auto effective_consume_schema_strategy = getEffectiveConsumeSchemaStrategy();
+        if (effective_consume_schema_strategy == "single")
             format_settings.kafka_schema_registry.consume_schema_strategy = FormatSettings::SchemaStrategy::SINGLE;
-        else if (consume_schema_strategy.value == "all")
+        else if (effective_consume_schema_strategy == "all")
             format_settings.kafka_schema_registry.consume_schema_strategy = FormatSettings::SchemaStrategy::ALL;
-        else if (consume_schema_strategy.value == "raw")
+        else if (effective_consume_schema_strategy == "raw")
             format_settings.kafka_schema_registry.consume_schema_strategy = FormatSettings::SchemaStrategy::RAW;
         else
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid consume_schema_strategy value: {}", consume_schema_strategy.value);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid consume_schema_strategy value: {}", effective_consume_schema_strategy);
 
         /// Kafka schema registry may have multiple historical schema versions. Allow old data missed some fields and read as default value.
         format_settings.avro.allow_missing_fields = true;

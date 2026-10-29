@@ -1,0 +1,198 @@
+tags:
+- protobuf
+- schema-registry
+
+description: |
+  A Protobuf Kafka external stream using RecordNameStrategy (or TopicRecordNameStrategy) and not
+  setting consume_schema_strategy must default to 'single': only frames whose schema ID is a
+  registered version of the subject selected by schema_subject_name are consumed. This keeps the
+  read behavior consistent with the Avro implementation and with the documented purpose of
+  RecordNameStrategy (one topic holding several record types).
+
+  Steps:
+    1. create the topic and register two message types under their own RecordNameStrategy subjects:
+       OrderProto51 {name, qty} and RefundProto51 {name, amount}
+    2. create two streams over the topic with the same columns, both with
+       subject_name_strategy='RecordNameStrategy', schema_subject_name='OrderProto51': one omits
+       consume_schema_strategy (implicit default), the other sets it to 'all'
+    3. produce interleaved Order and Refund frames, each with the ID of its own subject
+    4. assert the default stream returns only the Order rows; the Refund rows are skipped
+    5. assert the explicit 'all' stream decodes every frame, mapping `name` and defaulting `qty`
+    6. assert count() on the default stream follows the same filtering rule (2, not 4)
+
+cluster:
+- p1k1
+- p3k1
+
+steps:
+  # kafka topic: drop and create
+  - type: kafka
+    name: delete
+    topic: proto-mixed51
+
+  - type: kafka
+    name: create
+    topic: proto-mixed51
+    settings:
+      partitions: 1
+      replication: 1
+  - type: wait
+    time: 1
+
+  # kafka schema registry: drop both RecordNameStrategy subjects
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/OrderProto51
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/OrderProto51?permanent=true"
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/RefundProto51
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/RefundProto51?permanent=true"
+  - type: wait
+    time: 1
+
+  # The message type the stream selects. Under RecordNameStrategy the subject is the message name.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/OrderProto51/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; message OrderProto51 { string name = 1; int64 qty = 2; }"}'
+
+  # A second record type in the same topic, as RecordNameStrategy allows.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/RefundProto51/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; message RefundProto51 { string name = 1; double amount = 2; }"}'
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_mixed51;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_mixed51_all;
+
+  - type: wait
+    time: 1
+
+  # No consume_schema_strategy: RecordNameStrategy must default to 'single'.
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_mixed51 (name string, qty int64)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-mixed51',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      subject_name_strategy = 'RecordNameStrategy',
+      schema_subject_name = 'OrderProto51';
+
+  # Explicit 'all' opts out of the filter.
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_mixed51_all (name string, qty int64)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-mixed51',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      subject_name_strategy = 'RecordNameStrategy',
+      schema_subject_name = 'OrderProto51',
+      consume_schema_strategy = 'all';
+
+  - type: wait
+    time: 2
+
+  # Produce interleaved frames, each Confluent-framed with the ID of its own subject.
+  - type: command
+    node: [k1]
+    shell: |
+      ORDER_ID=$(curl -s http://localhost:8081/subjects/OrderProto51/versions/latest | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      REFUND_ID=$(curl -s http://localhost:8081/subjects/RefundProto51/versions/latest | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '%s\n' '{"name":"o1","qty":1}' \
+      | rpk topic produce proto-mixed51 --schema-id "$ORDER_ID" --schema-type OrderProto51 -f '%v{json}\n' --compression none
+      printf '%s\n' '{"name":"r1","amount":10.5}' \
+      | rpk topic produce proto-mixed51 --schema-id "$REFUND_ID" --schema-type RefundProto51 -f '%v{json}\n' --compression none
+      printf '%s\n' '{"name":"o2","qty":2}' \
+      | rpk topic produce proto-mixed51 --schema-id "$ORDER_ID" --schema-type OrderProto51 -f '%v{json}\n' --compression none
+      printf '%s\n' '{"name":"r2","amount":20.5}' \
+      | rpk topic produce proto-mixed51 --schema-id "$REFUND_ID" --schema-type RefundProto51 -f '%v{json}\n' --compression none
+  - type: wait
+    time: 1
+
+  - type: stream
+    name: external-stream-51-default
+    query: select name, qty from proto_mixed51 settings seek_to='earliest';
+    schema:
+      - name: name
+        type: string
+      - name: qty
+        type: int64
+
+  - type: stream
+    name: external-stream-51-all
+    query: select name, qty from proto_mixed51_all settings seek_to='earliest';
+    schema:
+      - name: name
+        type: string
+      - name: qty
+        type: int64
+
+  - type: wait
+    time: 3
+
+  # The implicit 'single' default skips the RefundProto51 frames.
+  - type: check
+    target_name: external-stream-51-default
+    mode: random
+    expected_result:
+      - ['o1', 1]
+      - ['o2', 2]
+
+  # Explicit 'all': every frame is decoded, `qty` is defaulted for the RefundProto51 frames.
+  - type: check
+    target_name: external-stream-51-all
+    mode: random
+    expected_result:
+      - ['o1', 1]
+      - ['r1', 0]
+      - ['o2', 2]
+      - ['r2', 0]
+
+  # count() must run the decode/filter pipeline for implicit 'single' too.
+  - type: stream
+    name: external-stream-51-count
+    query: select count() as cnt from table(proto_mixed51)
+    schema:
+      - name: cnt
+        type: uint64
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-51-count
+    expected_result:
+      - [2]
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_mixed51;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_mixed51_all;

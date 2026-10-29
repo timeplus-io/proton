@@ -440,9 +440,9 @@ void Kafka::validateSettings(const ExternalStreamSettingsPtr & new_settings, boo
                 "or `message_key_schema_name` for Avro-encoded keys");
         }
 
-        /// Validate consume_schema_strategy
+        /// Validate consume_schema_strategy. An empty value means "resolve from subject_name_strategy".
         const auto & strategy = new_settings->consume_schema_strategy.value;
-        if (strategy != "single" && strategy != "all" && strategy != "raw")
+        if (!strategy.empty() && strategy != "single" && strategy != "all" && strategy != "raw")
         {
             throw Exception(
                 ErrorCodes::INVALID_SETTING_VALUE,
@@ -511,7 +511,7 @@ void Kafka::validateColumns() const
                 ProtonConsts::RESERVED_MESSAGE_KEY);
     }
 
-    if (settings->consume_schema_strategy.value == "raw")
+    if (settings->getEffectiveConsumeSchemaStrategy() == "raw")
     {
         /// raw mode requires exactly one physical column of type String to hold raw message bytes
         auto physical_columns = columns.get(GetColumnsOptions::Ordinary);
@@ -535,6 +535,13 @@ std::optional<UInt64> Kafka::totalRows(const Settings & settings_ref) const
 {
     /// Only optimize trivial count when one message represents one row.
     if (!settings->one_message_per_row.value)
+        return {};
+
+    /// With schema registry, `consume_schema_strategy='single'` silently skips messages that do not
+    /// match the stream's schema (a different schema id, or a sibling message type of the same
+    /// schema), so the stream yields fewer rows than the topic holds messages. Counting messages via
+    /// watermark offsets would over-count, hence fall back to the regular decode path.
+    if (hasSchemaRegistryUrl() && settings->getEffectiveConsumeSchemaStrategy() == "single")
         return {};
 
     const auto connection_timeout_ms = settings->connection_timeout_ms.value.totalMilliseconds();
