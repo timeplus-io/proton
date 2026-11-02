@@ -492,7 +492,11 @@ void StorageExternalStream::checkAlterIsPossible(const AlterCommands & commands,
     for (const auto & command : commands)
     {
         if (!command.isCommentAlter() && !command.isSettingsAlter())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter command '{}' is not supported by external stream");
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Alter command '{}' is not supported by external stream, only MODIFY SETTING and MODIFY COMMENT are supported. To "
+                "change columns, drop and recreate the external stream",
+                command.typeString());
 
         if (command.isSettingsAlter())
             alter_settings = true;

@@ -1,0 +1,2 @@
+Alter command 'ADD_COLUMN' is not supported by external stream, only MODIFY SETTING and MODIFY COMMENT are supported. To change columns, drop and recreate the external stream
+Alter command 'RENAME_COLUMN' is not supported by external stream, only MODIFY SETTING and MODIFY COMMENT are supported. To change columns, drop and recreate the external stream
