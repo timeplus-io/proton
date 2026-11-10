@@ -176,11 +176,9 @@ private:
     mutable LRUCache<KafkaSchemaRegistrySubjectSchemaId, bool, KafkaSchemaRegistrySubjectSchemaIdHasher> subject_schema_ids{
         /*max_size_=*/1000};
 
-    /// Performs `GET <base_url>/<relative_path>` with the configured credentials and TLS settings
-    /// and returns the parsed JSON body.
-    Poco::Dynamic::Var getJSON(const String & relative_path) const;
+    Poco::Dynamic::Var getJSON(const String & encoded_path) const;
 
-    Poco::URI base_url;
+    String base_url;
     Poco::Net::HTTPBasicCredentials credentials;
     String private_key_file;
     String certificate_file;

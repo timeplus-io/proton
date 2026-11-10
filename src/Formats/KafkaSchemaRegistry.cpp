@@ -1,15 +1,18 @@
 #include <Formats/KafkaSchemaRegistry.h>
-#include <base/defines.h>
+
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <base/defines.h>
+#include <Common/Exception.h>
+#include <Common/HTTPConnectionPool.h>
+
+#include <boost/algorithm/string/predicate.hpp>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
-#include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include "Common/HTTPConnectionPool.h"
-#include <boost/algorithm/string/predicate.hpp>
+#include <Poco/Net/HTTPSClientSession.h>
 
 #include <algorithm>
 #include <cctype>
@@ -22,6 +25,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int BAD_ARGUMENTS;
 extern const int CANNOT_READ_ALL_DATA;
 extern const int INCORRECT_DATA;
 extern const int RESOURCE_NOT_FOUND;
@@ -104,6 +108,24 @@ KafkaSchemaRegistrySchema parseSchema(const Poco::JSON::Object::Ptr & json_body)
     return result;
 }
 
+/// Percent-encodes one path segment of a schema registry URL.
+///
+/// Subject names are user input (or come from the registry itself, as the subject of a reference)
+/// and may contain '/', '?', '#', '%', spaces or non-ASCII characters. All of them are legal in a
+/// registry, so they must reach the registry percent-encoded and as a single path segment. The
+/// characters which stay unencoded match what Poco::URI emits on its own, so a subject name which
+/// was addressable before keeps the exact same request path.
+String encodeKafkaSchemaRegistryPathSegment(const String & value)
+{
+    String encoded;
+    /// Poco leaves the unreserved characters and everything outside its ILLEGAL set alone, and encodes
+    /// control characters, non-ASCII bytes (as their UTF-8 sequences), '%' and the rest of ILLEGAL.
+    /// '/' is not ILLEGAL, so it is requested explicitly, together with the two characters which
+    /// would otherwise not stay part of the path.
+    Poco::URI::encode(value, /*reserved=*/"?#/", encoded);
+    return encoded;
+}
+
 }
 
 KafkaSchemaRegistry::KafkaSchemaRegistry(
@@ -113,17 +135,20 @@ KafkaSchemaRegistry::KafkaSchemaRegistry(
     const String & certificate_file_,
     const String & ca_location_,
     bool skip_cert_check)
-    : base_url(base_url_.ends_with("/") ? base_url_ : base_url_ + "/")
+    : base_url(!base_url_.ends_with("/") ? base_url_ : base_url_.substr(0, base_url_.size() - 1))
     , private_key_file(private_key_file_)
     , certificate_file(certificate_file_)
     , ca_location(ca_location_)
     , Verification_mode(skip_cert_check ? Poco::Net::Context::VERIFY_NONE : Poco::Net::Context::VERIFY_RELAXED)
     , logger(getLogger("KafkaSchemaRegistry"))
 {
-    assert(!base_url.empty());
+    if (base_url.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka schema registry URL is not set");
 
-    if (auto pos = credentials_.find(':'); pos == credentials_.npos)
+    if (auto pos = credentials_.find(':'); pos == String::npos)
+    {
         credentials.setUsername(credentials_);
+    }
     else
     {
         credentials.setUsername(credentials_.substr(0, pos));
@@ -131,10 +156,9 @@ KafkaSchemaRegistry::KafkaSchemaRegistry(
     }
 }
 
-Poco::Dynamic::Var KafkaSchemaRegistry::getJSON(const String & relative_path) const
+Poco::Dynamic::Var KafkaSchemaRegistry::getJSON(const String & encoded_path) const
 {
-    /// Do not use a leading "/" here, otherwise the `path` in `base_url` will be removed.
-    Poco::URI url(base_url, relative_path);
+    Poco::URI url = Poco::URI(encoded_path, /*enable_url_encoding=*/false);
 
     auto timeouts = ConnectionTimeouts()
         .withConnectionTimeout(5)
@@ -181,11 +205,9 @@ KafkaSchemaRegistrySchema KafkaSchemaRegistry::fetchSchema(UInt32 id) const
     {
         try
         {
-            LOG_TRACE(logger, "Fetching schema id = {}", id);
-            auto json_body = getJSON(std::format("schemas/ids/{}", id)).extract<Poco::JSON::Object::Ptr>();
+            auto json_body = getJSON(std::format("{}/schemas/ids/{}", base_url, id)).extract<Poco::JSON::Object::Ptr>();
             auto result = parseSchema(json_body);
             result.id = id;
-            LOG_TRACE(logger, "Successfully fetched schema id = {}\n{}", id, result.schema);
             return result;
         }
         catch (const Exception &)
@@ -210,12 +232,12 @@ KafkaSchemaRegistrySchema KafkaSchemaRegistry::fetchSchemaForSubject(const Strin
     {
         try
         {
-            LOG_TRACE(logger, "Fetching subject = {} version = {}", subject_name, version);
-            auto json_body = getJSON(std::format("subjects/{}/versions/{}", subject_name, version)).extract<Poco::JSON::Object::Ptr>();
+            auto json_body
+                = getJSON(std::format("{}/subjects/{}/versions/{}", base_url, encodeKafkaSchemaRegistryPathSegment(subject_name), version))
+                      .extract<Poco::JSON::Object::Ptr>();
             auto result = parseSchema(json_body);
             if (json_body->has("id"))
                 result.id = json_body->getValue<UInt32>("id");
-            LOG_TRACE(logger, "Successfully fetched schema subject = {} version = {} id = {}\n{}", subject_name, version, result.id, result.schema);
             return result;
         }
         catch (const Exception &)
@@ -241,18 +263,15 @@ KafkaSchemaRegistrySchema KafkaSchemaRegistry::fetchLatestSchemaForSubject(const
     {
         try
         {
-            LOG_TRACE(logger, "Fetching subject = {} versions = {}", subject_name, latest_schema_version);
-            auto json_body
-                = getJSON(std::format("subjects/{}/versions/{}", subject_name, latest_schema_version)).extract<Poco::JSON::Object::Ptr>();
+            auto json_body = getJSON(
+                                 std::format(
+                                     "{}/subjects/{}/versions/{}",
+                                     base_url,
+                                     encodeKafkaSchemaRegistryPathSegment(subject_name),
+                                     latest_schema_version))
+                                 .extract<Poco::JSON::Object::Ptr>();
             auto result = parseSchema(json_body);
             result.id = json_body->getValue<UInt32>("id");
-            LOG_TRACE(
-                logger,
-                "Successfully fetched schema from subject = {} version = {} id = {}\n{}",
-                subject_name,
-                latest_schema_version,
-                result.id,
-                result.schema);
             return result;
         }
         catch (const Exception &)
@@ -276,26 +295,33 @@ std::vector<KafkaSchemaRegistrySubjectVersion> KafkaSchemaRegistry::fetchSubject
     std::vector<KafkaSchemaRegistrySubjectVersion> candidates;
     try
     {
-        auto versions = getJSON(std::format("schemas/ids/{}/versions", id)).extract<Poco::JSON::Array::Ptr>();
-        candidates.reserve(versions->size());
-        for (UInt32 i = 0; i < versions->size(); ++i)
+        try
         {
-            auto candidate = versions->getObject(i);
-            if (!candidate || !candidate->has("subject") || !candidate->has("version"))
-                continue;
+            auto versions = getJSON(std::format("{}/schemas/ids/{}/versions", base_url, id)).extract<Poco::JSON::Array::Ptr>();
+            candidates.reserve(versions->size());
+            for (UInt32 i = 0; i < versions->size(); ++i)
+            {
+                auto candidate = versions->getObject(i);
+                if (!candidate || !candidate->has("subject") || !candidate->has("version"))
+                    continue;
 
-            candidates.push_back({candidate->getValue<std::string>("subject"), candidate->getValue<UInt32>("version")});
+                candidates.push_back({candidate->getValue<std::string>("subject"), candidate->getValue<UInt32>("version")});
+            }
+        }
+        catch (const Exception &)
+        {
+            throw;
+        }
+        catch (const Poco::Exception & e)
+        {
+            throw Exception(Exception::CreateFromPocoTag{}, e);
         }
     }
-    catch (const Exception &)
+    catch (Exception & e)
     {
+        e.addMessage(std::format("while fetching subject versions for schema with id {}", id));
         throw;
     }
-    catch (const Poco::Exception & e)
-    {
-        throw Exception(Exception::CreateFromPocoTag{}, e);
-    }
-
     return candidates;
 }
 
@@ -368,8 +394,8 @@ std::vector<UInt32> KafkaSchemaRegistry::fetchSubjectVersions(const String & sub
     {
         try
         {
-            LOG_TRACE(logger, "Fetching subject versions for {}", subject_name);
-            auto versions = getJSON(std::format("subjects/{}/versions", subject_name)).extract<Poco::JSON::Array::Ptr>();
+            auto versions = getJSON(std::format("{}/subjects/{}/versions", base_url, encodeKafkaSchemaRegistryPathSegment(subject_name)))
+                                .extract<Poco::JSON::Array::Ptr>();
             std::vector<UInt32> result;
             result.reserve(versions->size());
             for (UInt32 i = 0; i < versions->size(); ++i)
