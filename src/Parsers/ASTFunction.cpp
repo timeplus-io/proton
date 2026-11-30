@@ -331,9 +331,7 @@ namespace
         std::pair<size_t, size_t> findDatabaseEngineSecretArguments() const
         {
             const String & engine_name = function.name;
-            if ((engine_name == "MySQL") || (engine_name == "MaterializeMySQL") ||
-                (engine_name == "MaterializedMySQL") || (engine_name == "PostgreSQL") ||
-                (engine_name == "MaterializedPostgreSQL"))
+            if ((engine_name == "MySQL") || (engine_name == "PostgreSQL") || (engine_name == "MaterializedPostgreSQL"))
             {
                 /// MySQL('host:port', 'database', 'user', 'password')
                 /// PostgreSQL('host:port', 'database', 'user', 'password', ...)
