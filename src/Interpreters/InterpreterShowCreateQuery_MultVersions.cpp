@@ -5,6 +5,7 @@
 #include <Cluster/MetaStore/MetaStore.h>
 #include <Core/Block.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -46,7 +47,7 @@ String canonicalizeCreateStatement(const String & sql_def, const StorageID & tab
     if (create->is_input && create->storage)
         create->storage->engine = nullptr;
 
-    return ast->formatWithPossiblyHidingSensitiveData(/*max_length=*/0, /*one_line=*/false, /*show_secrets=*/false);
+    return format({.ctx = query_context, .query = *create, .one_line = false});
 }
 
 }

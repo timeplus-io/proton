@@ -25,6 +25,8 @@ public:
 
     String getID(char) const override { return "SettingsProfileElement"; }
     ASTPtr clone() const override { return std::make_shared<ASTSettingsProfileElement>(*this); }
+    bool hasSecretParts() const override;
+
     void formatImpl(const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };
 
@@ -41,8 +43,10 @@ public:
 
     String getID(char) const override { return "SettingsProfileElements"; }
     ASTPtr clone() const override { return std::make_shared<ASTSettingsProfileElements>(*this); }
-    void formatImpl(const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+    bool hasSecretParts() const override;
 
     void setUseInheritKeyword(bool use_inherit_keyword_);
+
+    void formatImpl(const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };
 }

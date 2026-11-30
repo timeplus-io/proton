@@ -14,6 +14,7 @@ namespace DB
 
 #define SERVER_SETTINGS(M, ALIAS) \
     M(Bool, show_addresses_in_stack_traces, true, "If it is set true will show addresses in stack traces", 0) \
+    M(Bool, display_secrets_in_show_and_select, false, "Show secrets in SHOW and SELECT queries for tables, databases, table functions and dictionaries. The format_display_secrets_in_show_and_select format setting and the displaySecretsInShowAndSelect privilege must also be enabled. It never affects the query log, the server log or any other log.", 0) \
     M(Bool, shutdown_wait_unfinished_queries, false, "If set true ClickHouse will wait for running queries finish before shutdown.", 0) \
     M(UInt64, shutdown_wait_unfinished, 5, "Delay in seconds to wait for unfinished queries", 0) \
     M(UInt64, max_thread_pool_size, 10000, "The maximum number of threads that could be allocated from the OS and used for query execution and background operations.", 0) \

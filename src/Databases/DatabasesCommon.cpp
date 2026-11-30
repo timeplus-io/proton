@@ -73,8 +73,7 @@ ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_
                     if (throw_on_error)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot parse metadata of {}.{}",
                                         backQuote(table_id.database_name), backQuote(table_id.table_name));
-                    else
-                        return nullptr;
+                    return nullptr;
                 }
                 ast_column_declaration->type = ast_type;
             }
@@ -277,23 +276,35 @@ StorageInMemoryCreateQueryPtr parseCreateQueryFromAST(const IAST * query, const 
     create->format = nullptr;
     create->out_file = nullptr;
 
+    /// The same statements with the secret setting values hidden. `system.tables` shows these to a reader that may
+    /// not see secrets; the verbatim forms above are what this node stores and re-parses on ATTACH.
+    const auto format_without_secrets = [](const IAST & ast) -> String
+    { return ast.formatWithPossiblyHidingSensitiveData(/*max_length=*/0, /*one_line=*/false, /*show_secrets=*/false); };
+
     /// parse 'query_uuid'
     String query_uuid_str = queryToString(*create);
+    String query_uuid_without_secrets = format_without_secrets(*create);
 
     /// parse 'query'
     create->uuid = UUIDHelpers::Nil;
     create->to_inner_uuid = UUIDHelpers::Nil;
     String query_str = queryToString(*create);
+    String query_without_secrets = format_without_secrets(*create);
 
     /// parse 'engine_full'
     String engine_full_str;
+    String engine_full_without_secrets;
     String mode_str;
     if (create->storage)
     {
         engine_full_str = queryToString(*(create->storage));
+        engine_full_without_secrets = format_without_secrets(*(create->storage));
+
         const char * const extra_head = " ENGINE = ";
         if (startsWith(engine_full_str, extra_head))
             engine_full_str = engine_full_str.substr(strlen(extra_head));
+        if (startsWith(engine_full_without_secrets, extra_head))
+            engine_full_without_secrets = engine_full_without_secrets.substr(strlen(extra_head));
 
         Field mode("");
         if (create->storage && create->storage->settings)
@@ -301,7 +312,22 @@ StorageInMemoryCreateQueryPtr parseCreateQueryFromAST(const IAST * query, const 
         mode_str = mode.get<String>();
     }
 
-    return std::make_shared<StorageInMemoryCreateQuery>(query_str, query_uuid_str, engine_full_str, mode_str);
+    /// Keep only the masked forms that differ, so the common case (no secret in the DDL) stores nothing extra.
+    if (query_without_secrets == query_str)
+        query_without_secrets.clear();
+    if (query_uuid_without_secrets == query_uuid_str)
+        query_uuid_without_secrets.clear();
+    if (engine_full_without_secrets == engine_full_str)
+        engine_full_without_secrets.clear();
+
+    return std::make_shared<StorageInMemoryCreateQuery>(
+        query_str,
+        query_uuid_str,
+        engine_full_str,
+        mode_str,
+        std::move(query_without_secrets),
+        std::move(query_uuid_without_secrets),
+        std::move(engine_full_without_secrets));
 }
 /// proton: ends.
 }

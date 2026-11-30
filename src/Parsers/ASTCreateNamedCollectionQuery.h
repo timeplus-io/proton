@@ -20,11 +20,13 @@ public:
 
     ASTPtr clone() const override;
 
-    void formatImpl(const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
-
     ASTPtr getRewrittenASTWithoutOnCluster(const std::string &) const override { return removeOnCluster<ASTCreateNamedCollectionQuery>(clone()); }
 
     std::string getCollectionName() const;
+
+    bool hasSecretParts() const override { return true; }
+
+    void formatImpl(const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
 };
 
 using ASTCreateNamedCollectionQueryPtr = std::shared_ptr<ASTCreateNamedCollectionQuery>;
