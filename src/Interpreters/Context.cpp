@@ -1900,6 +1900,11 @@ StoragePtr Context::getViewSource() const
     return view_source;
 }
 
+bool Context::displaySecretsInShowAndSelect() const
+{
+    return getServerSettings().display_secrets_in_show_and_select;
+}
+
 Settings Context::getSettings() const
 {
     SharedLockGuard lock(mutex);
@@ -1939,7 +1944,6 @@ void Context::setSettingWithLock(std::string_view name, const String & value, co
     if (name == "readonly" || name == "allow_ddl" || name == "allow_introspection_functions")
         calculateAccessRightsWithLock(lock);
 }
-
 
 void Context::setSettingWithLock(std::string_view name, const Field & value, const std::lock_guard<ContextSharedMutex> & lock)
 {

@@ -1082,6 +1082,9 @@ default_session_timeout: 60
 # I don't recommend to change this setting.
 # show_addresses_in_stack_traces: false
 #
+# Enables or disables showing secrets in `SHOW` and `SELECT` queries for tables, databases, table functions, and dictionaries.
+# display_secrets_in_show_and_select: false
+#
 # Delay (in seconds) to wait for unfinished queries before force exit.
 # shutdown_wait_unfinished: 5
 #

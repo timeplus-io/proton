@@ -66,15 +66,24 @@ bool authenticateUserByHTTP(
     std::string quota_key = request.get("x-timeplus-quota", request.get("x-proton-quota", ""));
     /// proton: ends
 
-    std::string spnego_challenge;
-    
+    bool has_auth_headers = !user.empty() || !password.empty();
+
     /// User name and password can be passed using HTTP Basic auth or query parameters
     /// (both methods are insecure).
-    bool has_http_credentials = request.hasCredentials();
     bool has_credentials_in_query_params = params.has("user") || params.has("password");
+    bool has_http_credentials = request.hasCredentials();
 
+    std::string spnego_challenge;
 
-    if (has_http_credentials)
+    if (has_auth_headers)
+    {
+        if (has_http_credentials)
+            throwMultipleAuthenticationMethods("x-timeplus/x-proton HTTP headers", "Authorization HTTP header");
+        if (has_credentials_in_query_params)
+            throwMultipleAuthenticationMethods("x-timeplus/x-proton HTTP headers", "authentication via parameters");
+        checkUserNameNotEmpty(user, "x-timeplus/x-proton HTTP header");
+    }
+    else if (has_http_credentials)
     {
         /// It is prohibited to mix different authorization schemes.
         if (has_credentials_in_query_params)

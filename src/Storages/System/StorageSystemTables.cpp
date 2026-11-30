@@ -10,6 +10,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MetadataHelper.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/queryToString.h>
@@ -452,7 +453,7 @@ protected:
                         {
                             auto temp_db = DatabaseCatalog::instance().getDatabaseForTemporaryTables();
                             ASTPtr ast = temp_db ? temp_db->tryGetCreateTableQuery(table.second->getStorageID().getTableName(), context) : nullptr;
-                            res_columns[res_index++]->insert(ast ? ast->formatForLogging() : "");
+                            res_columns[res_index++]->insert(ast ? format({.ctx = context, .query = *ast}) : "");
                         }
 
                         // engine_full
@@ -660,18 +661,34 @@ protected:
 
                     if (create_query_snapshot)
                     {
+                        /// The snapshot holds both the verbatim statements and the same with the secret setting values
+                        /// hidden; which one is printed is decided here (see Interpreters/formatWithPossiblyHidingSecrets.h).
+                        const bool show_secrets = canDisplaySecrets(context);
+
                         // create_table_query
                         if (columns_mask[src_index++])
                         {
                             if (context->getSettingsRef().show_uuid)
-                                res_columns[res_index++]->insert(create_query_snapshot->getQueryUUID());
+                            {
+                                res_columns[res_index++]->insert(
+                                    show_secrets ? create_query_snapshot->getQueryUUID()
+                                                 : create_query_snapshot->getQueryUUIDWithoutSecrets());
+                            }
                             else
-                                res_columns[res_index++]->insert(create_query_snapshot->getQuery());
+                            {
+                                res_columns[res_index++]->insert(
+                                    show_secrets ? create_query_snapshot->getQuery()
+                                                 : create_query_snapshot->getQueryWithoutSecrets());
+                            }
                         }
 
                         // engine_full
                         if (columns_mask[src_index++])
-                            res_columns[res_index++]->insert(create_query_snapshot->getEngineFull());
+                        {
+                            res_columns[res_index++]->insert(
+                                show_secrets ? create_query_snapshot->getEngineFull()
+                                             : create_query_snapshot->getEngineFullWithoutSecrets());
+                        }
 
                         // mode
                         if (columns_mask[src_index++])
@@ -697,7 +714,7 @@ protected:
 
                         // create_table_query
                         if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(ast ? ast->formatForLogging() : "");
+                            res_columns[res_index++]->insert(ast ? format({.ctx = context, .query = *ast}) : "");
 
                         // engine_full
                         if (columns_mask[src_index++])
@@ -706,7 +723,7 @@ protected:
 
                             if (ast_create && ast_create->storage)
                             {
-                            engine_full = ast_create->formatForLogging();
+                                engine_full = format({.ctx = context, .query = *ast_create->storage});
 
                                 static const char * const extra_head = " ENGINE = ";
                                 if (startsWith(engine_full, extra_head))

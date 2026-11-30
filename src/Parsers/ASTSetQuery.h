@@ -4,10 +4,15 @@
 #include <Parsers/IAST.h>
 #include <Common/SettingsChanges.h>
 
+#include <optional>
+
 namespace DB
 {
 
 constexpr char QUERY_PARAMETER_NAME_PREFIX[] = "param_";
+
+/// The SQL text hiding the value of a secret setting change, or `nullopt` when it carries no secret.
+std::optional<String> renderSecretChangeValue(const SettingChange & change);
 
 /** SET query
   */
@@ -36,9 +41,11 @@ public:
 
     ASTPtr clone() const override { return std::make_shared<ASTSetQuery>(*this); }
 
-    void formatImpl(const FormatSettings & format, FormatState &, FormatStateStacked) const override;
-
     void updateTreeHashImpl(SipHash & hash_state) const override;
+
+    bool hasSecretParts() const override;
+
+    void formatImpl(const FormatSettings & format, FormatState &, FormatStateStacked) const override;
 };
 
 }

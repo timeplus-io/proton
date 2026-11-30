@@ -9,6 +9,7 @@
 #include <Common/typeid_cast.h>
 #include <Access/Common/AccessFlags.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterShowCreateQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 
@@ -129,10 +130,13 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
             create.storage->engine = nullptr;
     }
 
-    String res = create_query->formatWithPossiblyHidingSensitiveData(/*max_length=*/0, /*one_line=*/false, /*show_secrets=*/false);
-
     MutableColumnPtr column = ColumnString::create();
-    column->insert(res);
+    column->insert(format(
+    {
+        .ctx = query_context,
+        .query = *create_query,
+        .one_line = false
+    }));
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(Block{{
         std::move(column),
