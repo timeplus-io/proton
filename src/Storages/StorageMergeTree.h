@@ -140,6 +140,15 @@ private:
     std::atomic<bool> shutdown_called{false};
     std::atomic<bool> flush_called{false};
 
+    /// proton : starts. Merge-selection backoff after memory-limited mutation failures.
+    /// Mutations share this window with merges (see backoffAfterMemoryLimitedMergeFailure).
+    std::atomic<UInt64> memory_limited_merge_backoff_until_sec{0};
+    std::atomic<UInt64> consecutive_memory_limited_merge_failures{0};
+
+    void backoffAfterMemoryLimitedMergeFailure();
+    void resetMemoryLimitedMergeBackoff();
+    /// proton : ends
+
     /// PreparedSets cache for one executing mutation.
     /// NOTE: we only store weak_ptr to PreparedSetsCache, so that the cache is shared between mutation tasks that are executed in parallel.
     /// The goal is to avoiding consuming a lot of memory when the same big sets are used by multiple tasks at the same time.

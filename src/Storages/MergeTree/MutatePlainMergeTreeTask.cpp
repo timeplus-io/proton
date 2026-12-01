@@ -11,6 +11,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 
@@ -106,6 +107,10 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 write_part_log({});
 
+                /// proton : starts
+                storage.resetMemoryLimitedMergeBackoff();
+                /// proton : ends
+
                 state = State::NEED_FINISH;
                 return true;
             }
@@ -116,6 +121,12 @@ bool MutatePlainMergeTreeTask::executeStep()
                 PreformattedMessage exception_message = getCurrentExceptionMessageAndPattern(/* with_stacktrace */ false);
                 LOG_ERROR(getLogger("MutatePlainMergeTreeTask"), exception_message);
                 storage.updateMutationEntriesErrors(future_part, false, exception_message.text);
+
+                /// proton : starts
+                if (getCurrentExceptionCode() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                    storage.backoffAfterMemoryLimitedMergeFailure();
+                /// proton : ends
+
                 write_part_log(ExecutionStatus::fromCurrentException("", true));
                 tryLogCurrentException(__PRETTY_FUNCTION__);
                 throw;

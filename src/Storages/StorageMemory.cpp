@@ -261,9 +261,8 @@ Pipe StorageMemory::read(
             storage_snapshot,
             nullptr /* data */,
             nullptr /* parallel execution index */,
-            [current_data](std::shared_ptr<const Blocks> & data_to_initialize)
-            {
-                data_to_initialize = current_data;
+            [storage = storage_snapshot->storage.shared_from_this()](std::shared_ptr<const Blocks> & data_to_initialize) {
+                data_to_initialize = assert_cast<const StorageMemory &>(*storage).data.get();
             }));
     }
 

@@ -13,6 +13,9 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Common/typeid_cast.h>
+#include <Common/DNSResolver.h>
+#include <Common/isLocalAddress.h>
+#include <Common/parseAddress.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/Macros.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -210,6 +213,29 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
 
         bool treat_local_as_remote = false;
         bool treat_local_port_as_remote = context->getApplicationType() == Context::ApplicationType::LOCAL;
+
+        /// remote() carries no node ids, so a host pointing back here would never match on node id.
+        /// Tag it with ours, the way upstream recovers localness from host:port. Done after the host
+        /// filter above so a rejected host is never resolved.
+        if (!treat_local_port_as_remote)
+        {
+            const UInt16 default_port = secure ? DBMS_DEFAULT_SECURE_PORT : DBMS_DEFAULT_PORT;
+            for (auto & hosts : remote_addrs)
+                for (auto & [host, node_id] : hosts)
+                {
+                    try
+                    {
+                        auto [host_name, port] = parseAddress(host, default_port);
+                        if (isLocalAddress(DNSResolver::instance().resolveAddress(host_name, port), context->getTCPPort().port))
+                            node_id = context->getNodeID();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException("TableFunctionRemote");
+                    }
+                }
+        }
+
         cluster = std::make_shared<Cluster>(
             context->getSettingsRef(),
             remote_addrs,
