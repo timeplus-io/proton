@@ -225,10 +225,14 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
 
     new_part->rows_count = rows_count;
     new_part->modification_time = time(nullptr);
+    /// proton: starts. Publish initialized granularity before setIndex(): eviction may
+    /// unload the index immediately, and reloading it needs the granularity.
+    new_part->index_granularity = writer->getIndexGranularity();
+    new_part->index_granularity.setInitialized();
+    /// proton: ends.
     new_part->setIndex(writer->releaseIndexColumns());
     new_part->checksums = checksums;
     new_part->setBytesOnDisk(checksums.getTotalSizeOnDisk());
-    new_part->index_granularity = writer->getIndexGranularity();
     new_part->calculateColumnsAndSecondaryIndicesSizesOnDisk();
 
     if (default_codec != nullptr)

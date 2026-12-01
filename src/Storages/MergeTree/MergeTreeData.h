@@ -1079,6 +1079,18 @@ public:
     MultiVersion<MergeTreeSettings> storage_settings;
 
 protected:
+    /// proton: starts.
+    UInt64 nextPrimaryIndexAccessSequence() const noexcept;
+    void addLoadedPrimaryIndexBytes(UInt64 bytes) const noexcept;
+    void removeLoadedPrimaryIndexBytes(UInt64 bytes) const noexcept;
+    void evictPrimaryIndexesIfNeeded(const IMergeTreeDataPart & triggering_part) const;
+
+    /// Declared before the part containers so these fields outlive owned data parts.
+    mutable std::atomic<UInt64> loaded_primary_index_bytes{0};
+    mutable std::atomic<UInt64> primary_index_access_counter{0};
+    mutable std::mutex primary_index_eviction_mutex;
+    /// proton: ends.
+
     /// Used to determine which UUIDs to send to root query executor for deduplication.
     mutable SharedMutex pinned_part_uuids_mutex;
     PinnedPartUUIDsPtr pinned_part_uuids;

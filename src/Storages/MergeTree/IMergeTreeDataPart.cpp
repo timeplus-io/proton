@@ -584,48 +584,108 @@ void IMergeTreeDataPart::removeIfNeeded()
 }
 
 
-const IMergeTreeDataPart::Index & IMergeTreeDataPart::getIndex() const
+/// proton: starts.
+IMergeTreeDataPart::LoadedIndex::LoadedIndex(const MergeTreeData & storage_, Columns columns_)
+    : columns(std::move(columns_)), storage(storage_)
 {
-    std::scoped_lock lock(index_mutex);
-    if (!index_loaded)
+    for (const auto & column : columns)
+        accounted_bytes += column->allocatedBytes();
+
+    storage.addLoadedPrimaryIndexBytes(accounted_bytes);
+}
+
+IMergeTreeDataPart::LoadedIndex::~LoadedIndex()
+{
+    storage.removeLoadedPrimaryIndexBytes(accounted_bytes);
+}
+
+IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndex() const
+{
+    IndexPtr pinned_index;
+    bool loaded_now = false;
     {
-        /// proton: starts.
-        Stopwatch watch;
-        loadIndex();
-        if (storage.getSettings()->primary_key_lazy_load)
-            LOG_INFO(storage.log, "Lazily loaded primary index for part {} in {} ms", name, watch.elapsedMilliseconds());
-        /// proton: ends.
+        std::scoped_lock lock(index_mutex);
+        if (!index)
+        {
+            Stopwatch watch;
+            index = std::make_shared<LoadedIndex>(storage, loadIndex());
+            LOG_INFO(storage.log, "Loaded primary index for part {} in {} ms", name, watch.elapsedMilliseconds());
+            loaded_now = true;
+        }
+
+        primary_index_last_access = storage.nextPrimaryIndexAccessSequence();
+        pinned_index = index;
     }
 
-    index_loaded = true;
-    /// Once loaded, the index stays resident for the lifetime of the part unless explicitly unloaded,
-    /// so returning a reference to the guarded storage is safe for concurrent readers.
-    return TSA_SUPPRESS_WARNING_FOR_READ(index);
+    /// Plain cache hits add no bytes and cannot push the total over the limit.
+    if (loaded_now)
+        storage.evictPrimaryIndexesIfNeeded(*this);
+
+    return pinned_index;
 }
 
 void IMergeTreeDataPart::setIndex(Columns index_columns)
 {
-    std::scoped_lock lock(index_mutex);
-    /// Check the flag, not index.empty(): an empty index is a valid loaded state.
-    if (index_loaded)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The index of data part can be set only once");
-    index = std::move(index_columns);
-    index_loaded = true;
+    setIndex(std::make_shared<LoadedIndex>(storage, std::move(index_columns)));
+}
+
+void IMergeTreeDataPart::setIndex(IndexPtr index_)
+{
+    chassert(index_);
+    {
+        std::scoped_lock lock(index_mutex);
+        if (index)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The index of data part can be set only once");
+
+        index = std::move(index_);
+        primary_index_last_access = storage.nextPrimaryIndexAccessSequence();
+    }
+
+    storage.evictPrimaryIndexesIfNeeded(*this);
 }
 
 void IMergeTreeDataPart::unloadIndex()
 {
     std::scoped_lock lock(index_mutex);
-    index.clear();
-    index_loaded = false;
+    index.reset();
 }
+
+std::optional<UInt64> IMergeTreeDataPart::getEvictableLastAccess() const
+{
+    /// Reloading needs the index file and the granularity; anything else must never be evicted.
+    if (!isStoredOnDisk() || !index_granularity.isInitialized())
+        return std::nullopt;
+
+    std::unique_lock lock(index_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !index)
+        return std::nullopt;
+
+    return primary_index_last_access;
+}
+
+bool IMergeTreeDataPart::tryUnloadIndex(UInt64 expected_last_access) const
+{
+    std::unique_lock lock(index_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !index || primary_index_last_access != expected_last_access)
+        return false;
+
+    /// Only this part's reference is released. Pinned copies (concurrent readers) and parts
+    /// sharing the index (mutation) keep the memory and its accounting alive; the bytes are
+    /// reclaimed when the last holder releases it.
+    index.reset();
+    return true;
+}
+/// proton: ends.
 
 UInt64 IMergeTreeDataPart::getIndexSizeInBytes() const
 {
     std::scoped_lock lock(index_mutex);
     UInt64 res = 0;
-    for (const ColumnPtr & column : index)
-        res += column->byteSize();
+    /// proton: starts.
+    if (index)
+        for (const ColumnPtr & column : index->columns)
+            res += column->byteSize();
+    /// proton: ends.
     return res;
 }
 
@@ -633,8 +693,11 @@ UInt64 IMergeTreeDataPart::getIndexSizeInAllocatedBytes() const
 {
     std::scoped_lock lock(index_mutex);
     UInt64 res = 0;
-    for (const ColumnPtr & column : index)
-        res += column->allocatedBytes();
+    /// proton: starts.
+    if (index)
+        for (const ColumnPtr & column : index->columns)
+            res += column->allocatedBytes();
+    /// proton: ends.
     return res;
 }
 
@@ -719,10 +782,11 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
         loadIndexGranularity();
         calculateColumnsAndSecondaryIndicesSizesOnDisk();
 
-        /// Build the primary index eagerly only when lazy loading is disabled.
-        /// Otherwise it is loaded on first use via getIndex() to bound startup memory.
-        /// getIndex() must be called after loadIndexGranularity() as it uses the value of `index_granularity`.
-        if (!storage.getSettings()->primary_key_lazy_load)
+        /// With no cache limit, honor eager loading after initializing the index granularity.
+        /// A bounded cache loads indexes on first use. Eager loading could trigger eviction
+        /// while loadDataParts() holds the parts lock and waits for the part-loading tasks.
+        const auto settings = storage.getSettings();
+        if (!settings->primary_key_lazy_load && settings->primary_key_cache_max_bytes == 0)
             getIndex();
 
         loadRowsCount(); /// Must be called after loadIndexGranularity() as it uses the value of `index_granularity`.
@@ -833,7 +897,7 @@ void IMergeTreeDataPart::appendFilesOfIndexGranularity(Strings & /* files */) co
 {
 }
 
-void IMergeTreeDataPart::loadIndex() const
+Columns IMergeTreeDataPart::loadIndex() const
 {
     /// Memory for index must not be accounted as memory usage for query, because it belongs to a table.
     MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
@@ -881,8 +945,10 @@ void IMergeTreeDataPart::loadIndex() const
         if (!index_file->eof())
             throw Exception(ErrorCodes::EXPECTED_END_OF_FILE, "Index file {} is unexpectedly long", index_path);
 
-        index.assign(std::make_move_iterator(loaded_index.begin()), std::make_move_iterator(loaded_index.end()));
+        return Columns(std::make_move_iterator(loaded_index.begin()), std::make_move_iterator(loaded_index.end()));
     }
+
+    return {};
 }
 
 void IMergeTreeDataPart::appendFilesOfIndex(Strings & files) const

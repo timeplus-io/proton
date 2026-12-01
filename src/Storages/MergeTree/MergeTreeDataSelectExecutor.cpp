@@ -1435,7 +1435,6 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     MarkRanges res;
 
     size_t marks_count = part->index_granularity.getMarksCount();
-    const auto & index = part->getIndex();
     if (marks_count == 0)
         return res;
 
@@ -1451,6 +1450,11 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
         return res;
     }
+
+    /// proton: starts. Load and pin the primary index only when the condition can use it.
+    const auto loaded_index = part->getIndex();
+    const auto & index = loaded_index->columns;
+    /// proton: ends.
 
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
     auto index_columns = std::make_shared<ColumnsWithTypeAndName>();

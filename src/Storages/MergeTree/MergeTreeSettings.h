@@ -175,6 +175,9 @@ struct Settings;
     M(UInt64, marks_compress_block_size, 65536, "Mark compress block size, the actual size of the block to compress.", 0) \
     M(UInt64, primary_key_compress_block_size, 65536, "Primary compress block size, the actual size of the block to compress.", 0) \
     M(Bool, primary_key_lazy_load, true, "Load primary key in memory on first use instead of on table initialization. This can save memory in the presence of a large number of tables.", 0) \
+    /** proton: starts. */ \
+    M(UInt64, primary_key_cache_max_bytes, 0, "Soft limit on allocated bytes of reloadable on-disk primary key indexes per physical MergeTree storage. Zero means unlimited. On overflow, least-recently-used unpinned indexes are unloaded in batches and reloaded on demand.", 0) \
+    /** proton: ends. */ \
     \
     /** Obsolete settings. Kept for backward compatibility only. */ \
     M(UInt64, min_relative_delay_to_yield_leadership, 120, "Obsolete setting, does nothing.", 0) \

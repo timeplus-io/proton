@@ -258,21 +258,41 @@ public:
     /// Throws an exception if state of the part is not in affordable_states
     void assertState(const std::initializer_list<MergeTreeDataPartState> & affordable_states) const;
 
-    /// Primary key (correspond to primary.idx file).
-    /// Contains each index_granularity-th value of primary key tuple.
-    /// Note that marks (also correspond to primary key) is not always in RAM, but cached. See MarkCache.h.
-    using Index = Columns;
+    /// proton: starts.
+    /// Primary index columns (each index_granularity-th value of the primary key tuple,
+    /// corresponds to the primary.idx file). Cache accounting is bound to the object's
+    /// lifetime, so an index shared between parts (mutation) or pinned by readers is
+    /// counted exactly once for exactly as long as the memory lives.
+    struct LoadedIndex
+    {
+        const Columns columns;
+        UInt64 accounted_bytes = 0;
 
-    /// Returns the primary index, loading it lazily on first use to bound startup memory.
-    const Index & getIndex() const;
+        LoadedIndex(const MergeTreeData & storage_, Columns columns_);
+        LoadedIndex(const LoadedIndex &) = delete;
+        LoadedIndex & operator=(const LoadedIndex &) = delete;
+        ~LoadedIndex();
+
+    private:
+        const MergeTreeData & storage;
+    };
+
+    using IndexPtr = std::shared_ptr<const LoadedIndex>;
+
+    /// Returns the pinned primary index, loading it lazily on first use.
+    /// The returned pointer keeps the index alive if it is concurrently evicted.
+    IndexPtr getIndex() const;
 
     /// Sets the primary index. Can be called only once, when the index is not yet loaded.
+    /// The Columns overload takes ownership (accounts the bytes); the IndexPtr overload
+    /// shares an already accounted index with another part.
     void setIndex(Columns index_columns);
+    void setIndex(IndexPtr index_);
 
-    /// Frees the primary index from RAM. It will be reloaded lazily on next use.
-    /// Invalidates references returned by getIndex(): must not run concurrently with
-    /// readers still holding them (they must copy the Columns instead).
+    /// Frees the primary index from the part. It will be reloaded lazily on next use.
+    /// Pinned copies returned by getIndex() remain valid (and accounted) until released.
     void unloadIndex();
+    /// proton: ends.
 
     MergeTreePartition partition;
 
@@ -518,8 +538,10 @@ protected:
 
     /// Primary key columns, lazily loaded in RAM on first use. Guarded by index_mutex.
     mutable std::mutex index_mutex;
-    mutable Index index TSA_GUARDED_BY(index_mutex);
-    mutable bool index_loaded TSA_GUARDED_BY(index_mutex) = false;
+    /// proton: starts. Loaded state == non-null; a loaded empty index is a valid state.
+    mutable IndexPtr index TSA_GUARDED_BY(index_mutex);
+    mutable UInt64 primary_index_last_access TSA_GUARDED_BY(index_mutex) = 0;
+    /// proton: ends.
 
     /// Total size of all columns, calculated once in calcuateColumnSizesOnDisk
     ColumnSize total_columns_size;
@@ -578,6 +600,16 @@ protected:
     void initializeIndexGranularityInfo();
 
 private:
+    /// proton: starts.
+    friend class MergeTreeData;
+
+    /// Last-access stamp when the index is loaded and evictable.
+    /// Both take index_mutex with try-lock (a part busy loading is not evictable, and
+    /// blocking would stall the eviction scan behind that load's IO), hence no TSA.
+    std::optional<UInt64> getEvictableLastAccess() const TSA_NO_THREAD_SAFETY_ANALYSIS;
+    bool tryUnloadIndex(UInt64 expected_last_access) const TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// proton: ends.
+
     /// In compact parts order of columns is necessary
     NameToNumber column_name_to_position;
 
@@ -615,8 +647,8 @@ private:
 
     virtual void appendFilesOfIndexGranularity(Strings & files) const;
 
-    /// Loads index file. Requires index_mutex to be held.
-    void loadIndex() const TSA_REQUIRES(index_mutex);
+    /// Reads the primary index columns from the index file.
+    Columns loadIndex() const;
 
     void appendFilesOfIndex(Strings & files) const;
 
