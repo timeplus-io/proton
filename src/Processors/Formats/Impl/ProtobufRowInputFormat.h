@@ -20,14 +20,6 @@ class ProtobufReader;
 class ProtobufSerializer;
 class ReadBuffer;
 
-/// proton: starts
-/// Collapse the expanded map_entry form of a protobuf schema (a synthetic nested message with
-/// `option map_entry = true` plus a `repeated <Entry> field = N;`) back into `map<K,V>` sugar.
-/// Schema-Registry/descriptor-canonicalized schemas use the expanded form, which the protobuf
-/// source parser rejects. No-op when no `map_entry` option is present. Exposed for testing.
-String collapseProtobufMapEntries(String schema);
-/// proton: ends
-
 /** Stream designed to deserialize data from the google protobuf format.
   * One Protobuf message is parsed as one row of data.
   *
@@ -123,6 +115,8 @@ public:
 private:
     std::shared_ptr<ProtobufConfluentRowInputFormat::SchemaRegistryWithCache> registry;
     String subject;
+    /// Which top-level message to infer the columns from; empty means the schema's first message.
+    String message_name;
     bool skip_unsupported_fields;
     bool collapse_map_entry {true};
 };

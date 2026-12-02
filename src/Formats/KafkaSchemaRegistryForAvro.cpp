@@ -84,7 +84,7 @@ avro::ValidSchema KafkaSchemaRegistryForAvro::fetchAndCompileSchema(UInt32 id)
     auto schema = registry.fetchSchema(id);
     try
     {
-        return avro::compileJsonSchemaFromString(schema);
+        return avro::compileJsonSchemaFromString(schema.schema);
     }
     catch (const avro::Exception & e)
     {
@@ -99,8 +99,8 @@ std::pair<UInt32, avro::ValidSchema> KafkaSchemaRegistryForAvro::fetchAndCompile
     try
     {
         auto schema = registry.fetchLatestSchemaForSubject(subject_name);
-        auto valid_schema = avro::compileJsonSchemaFromString(schema.second);
-        return {schema.first, std::move(valid_schema)};
+        auto valid_schema = avro::compileJsonSchemaFromString(schema.schema);
+        return {schema.id, std::move(valid_schema)};
     }
     catch (const HTTPException & e)
     {

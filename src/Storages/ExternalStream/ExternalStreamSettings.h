@@ -22,6 +22,7 @@ class ASTStorage;
     M(String, ssl_ca_pem, "", "CA certificate string (PEM format) for verifying the server's key.", 0) \
     M(Bool, skip_ssl_cert_check, false, "If set to true, the server's certification won't be verified.", 0) \
     M(String, schema_subject_name, "", "Avro / Protobuf schema subject name in registry. Used to fetch schema in the registry when writing", 0) \
+    M(String, schema_message_name, "", "Protobuf only. Which message the stream's columns are inferred from when a registry schema defines more than one. Accepts the top-level message name, or its fully qualified name. Defaults to the first message of the schema", 0) \
     M(String, subject_name_strategy, "", "Avro / Protobuf subject name strategy in registry. Default is TopicNameStrategy if not configured. RecordNameStrategy, TopicRecordNameStrategy can be used to mix different type of records in the same topic", 0) \
     M(String, properties, "", "A semi-colon-separated key-value pairs for configuring the kafka client used by the external stream. A key-value pair is separated by a equal sign. Example: 'client.id=my-client-id;group.id=my-group-id'. Note, not all properties are supported, please check the document for supported properties.", 0) \
     M(UInt64, poll_waittime_ms, 500, "How long (in milliseconds) should poll waits.", 0) \
@@ -228,6 +229,8 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
             format_settings.kafka_schema_registry.subject_name = schema_subject_name.value;
             format_settings.kafka_schema_registry.consume_single_schema = true;
         }
+
+        format_settings.kafka_schema_registry.message_name = schema_message_name.value;
 
         /// Kafka schema registry may have multiple historical schema versions. Allow old data missed some fields and read as default value.
         format_settings.avro.allow_missing_fields = true;

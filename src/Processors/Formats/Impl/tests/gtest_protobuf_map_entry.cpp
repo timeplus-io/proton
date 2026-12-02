@@ -2,7 +2,7 @@
 
 #if USE_PROTOBUF
 
-#include <Processors/Formats/Impl/ProtobufRowInputFormat.h>
+#include <Formats/KafkaSchemaRegistryForProtobuf.h>
 
 #include <google/protobuf/compiler/parser.h>
 #include <google/protobuf/descriptor.pb.h>
@@ -27,7 +27,7 @@ public:
     std::vector<std::string> errors;
 };
 
-/// Mirror of ProtobufConfluentRowInputFormat::fetchSchema's parse+build step:
+/// Mirror of the parse+build step of buildFileWithDependencies (Formats/KafkaSchemaRegistryForProtobuf.cpp):
 /// returns true if the schema TEXT both parses and builds into a FileDescriptor.
 bool parsesAndBuilds(const std::string & schema, std::string & error_out)
 {

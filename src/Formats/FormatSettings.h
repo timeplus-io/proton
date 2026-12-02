@@ -359,6 +359,9 @@ struct FormatSettings
         std::string certificate_file;
         std::string ca_location;
         std::string subject_name; /// for schema subject name use to fetch the schema for writing
+        /// Protobuf only: which top-level message the schema's columns are inferred from. Empty
+        /// means the first message of the schema, which is what a single-message schema has.
+        std::string message_name;
     } kafka_schema_registry{};
     /// proton: ends
 
