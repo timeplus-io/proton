@@ -149,5 +149,4 @@ String protobufConfluentToJson(
 /// proton: ends
 
 }
-
 #endif
