@@ -177,3 +177,5 @@ report_*.html
 
 # Local settings
 /.claude/settings.local.json
+
+/tmp/
