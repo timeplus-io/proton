@@ -7,6 +7,7 @@
 #include <Interpreters/Context.h>
 
 #include <boost/algorithm/string/predicate.hpp>
+#include <Poco/Net/Context.h>
 
 namespace DB
 {
@@ -273,7 +274,8 @@ struct ExternalStreamSettings : public BaseSettings<ExternalStreamSettingsTraits
 using ExternalStreamSettingsPtr = std::unique_ptr<ExternalStreamSettings>;
 
 /// Create TLS context from SHARED_SSL_SERVER_SETTINGS. Return null if SSL is not enabled.
-Poco::Net::Context::Ptr getTLSContext(const ExternalStreamSettingsPtr & settings);
+/// TODO: Port inputs
+///Poco::Net::Context::Ptr getTLSContext(const ExternalStreamSettingsPtr & settings);
 
 namespace ExternalStream
 {
