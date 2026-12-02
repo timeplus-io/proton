@@ -1120,6 +1120,11 @@ std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMutate(
     if (current_mutations_by_version.empty())
         return {};
 
+    /// proton : starts. Mutations share the memory-limited backoff window with merges.
+    if (static_cast<UInt64>(time(nullptr)) < memory_limited_merge_backoff_until_sec.load())
+        return {};
+    /// proton : ends
+
     size_t max_source_part_size = merger_mutator->getMaxSourcePartSizeForMutation();
     if (max_source_part_size == 0)
     {
@@ -1279,6 +1284,21 @@ UInt32 StorageMergeTree::getMaxLevelInBetween(const DataPartPtr & left, const Da
 
     return level;
 }
+
+/// proton : starts
+void StorageMergeTree::backoffAfterMemoryLimitedMergeFailure()
+{
+    auto failures = consecutive_memory_limited_merge_failures.fetch_add(1) + 1;
+    UInt64 backoff_sec = std::min<UInt64>(60, 1ULL << std::min<UInt64>(failures, 6));
+    memory_limited_merge_backoff_until_sec.store(static_cast<UInt64>(time(nullptr)) + backoff_sec);
+}
+
+void StorageMergeTree::resetMemoryLimitedMergeBackoff()
+{
+    consecutive_memory_limited_merge_failures.store(0);
+    memory_limited_merge_backoff_until_sec.store(0);
+}
+/// proton : ends
 
 bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assignee) //-V657
 {

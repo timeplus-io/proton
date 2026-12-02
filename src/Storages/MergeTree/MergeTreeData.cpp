@@ -2070,6 +2070,103 @@ UInt64 MergeTreeData::getStorageSize() const
 
     return total_size;
 }
+
+UInt64 MergeTreeData::nextPrimaryIndexAccessSequence() const noexcept
+{
+    return primary_index_access_counter.fetch_add(1, std::memory_order_relaxed);
+}
+
+void MergeTreeData::addLoadedPrimaryIndexBytes(UInt64 bytes) const noexcept
+{
+    loaded_primary_index_bytes.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void MergeTreeData::removeLoadedPrimaryIndexBytes(UInt64 bytes) const noexcept
+{
+    const auto previous = loaded_primary_index_bytes.fetch_sub(bytes, std::memory_order_relaxed);
+    chassert(previous >= bytes);
+}
+
+void MergeTreeData::evictPrimaryIndexesIfNeeded(const IMergeTreeDataPart & triggering_part) const
+{
+    const UInt64 max_bytes = getSettings()->primary_key_cache_max_bytes;
+    if (max_bytes == 0 || loaded_primary_index_bytes.load(std::memory_order_relaxed) <= max_bytes)
+        return;
+
+    /// WAL recovery rebuilds InMemory indexes while loadDataParts() holds the parts lock.
+    /// Skip the eviction scan when installing an index for an InMemory part.
+    if (!triggering_part.isStoredOnDisk())
+        return;
+
+    std::scoped_lock eviction_lock(primary_index_eviction_mutex);
+
+    /// Re-check: a concurrent eviction may have already brought the total under the limit.
+    const UInt64 loaded_before = loaded_primary_index_bytes.load(std::memory_order_relaxed);
+    if (loaded_before <= max_bytes)
+        return;
+
+    struct Candidate
+    {
+        const IMergeTreeDataPart * part;
+        UInt64 last_access;
+    };
+
+    /// The shared_ptr vectors keep candidate parts alive for the whole scan.
+    DataPartsVector parts = getAllDataPartsVector();
+    DataPartsVector projection_parts = getAllDataPartsVector(nullptr, true);
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(parts.size() + projection_parts.size());
+
+    /// The triggering part's just-loaded index is the hottest entry: releasing its own
+    /// reference would only force an immediate reload.
+    auto add_candidate = [&](const IMergeTreeDataPart * part)
+    {
+        if (part == &triggering_part)
+            return;
+
+        if (const auto last_access = part->getEvictableLastAccess())
+            candidates.push_back({part, *last_access});
+    };
+
+    for (const auto & part : parts)
+        add_candidate(part.get());
+
+    for (const auto & part : projection_parts)
+        add_candidate(part.get());
+
+    std::sort(candidates.begin(), candidates.end(),
+        [](const auto & lhs, const auto & rhs) { return lhs.last_access < rhs.last_access; });
+
+    /// Reclaim a batch to avoid rescanning all parts for every subsequent load. The loop
+    /// measures progress through the accounting counter, which only drops when an index is
+    /// actually destroyed, so all sharers of one index are released before moving past it.
+    const UInt64 target_bytes = max_bytes - max_bytes / 10;
+    size_t released_parts = 0;
+
+    for (const auto & candidate : candidates)
+    {
+        if (loaded_primary_index_bytes.load(std::memory_order_relaxed) <= target_bytes)
+            break;
+
+        if (candidate.part->tryUnloadIndex(candidate.last_access))
+            ++released_parts;
+    }
+
+    if (released_parts != 0)
+    {
+        /// Concurrent loads may add bytes while releasing, so clamp the freed amount to zero.
+        const UInt64 loaded_after = loaded_primary_index_bytes.load(std::memory_order_relaxed);
+        LOG_INFO(log,
+            "Primary index cache exceeded {}; released {} least-recently-used part index references, "
+            "freeing {} of tracked allocated bytes ({} -> {})",
+            formatReadableSizeWithBinarySuffix(max_bytes),
+            released_parts,
+            formatReadableSizeWithBinarySuffix(loaded_after < loaded_before ? loaded_before - loaded_after : 0),
+            formatReadableSizeWithBinarySuffix(loaded_before),
+            formatReadableSizeWithBinarySuffix(loaded_after));
+    }
+}
 /// proton: ends
 
 MergeTreeData::MutableDataPartPtr MergeTreeData::asMutableDeletingPart(const DataPartPtr & part)
@@ -6191,7 +6288,10 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
 
         if (!primary_key_max_column_name.empty())
         {
-            const auto & primary_key_column = *part->getIndex()[0];
+            /// proton: starts.
+            const auto primary_index = part->getIndex();
+            const auto & primary_key_column = *primary_index->columns[0];
+            /// proton: ends.
             auto & min_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos++]);
             auto & max_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos++]);
             insert(min_column, primary_key_column[0]);

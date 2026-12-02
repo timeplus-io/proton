@@ -1,0 +1,6 @@
+--- loopback host on this server's port takes the local path as the current user
+0	true
+--- a host resolving to a non-loopback interface of this server is local too
+0	true
+--- another port on the same host stays remote
+remote connection failed as expected

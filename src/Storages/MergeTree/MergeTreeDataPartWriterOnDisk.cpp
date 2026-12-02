@@ -168,8 +168,11 @@ void MergeTreeDataPartWriterOnDisk::cancel() noexcept
     if (index_source_hashing_stream)
         index_source_hashing_stream->cancel();
 
+    /// Stream vectors are cleared once serialized while skip_indices is not, so never index
+    /// them by skip_indices; iterate the stream vectors themselves and tolerate null entries.
     for (auto & stream : skip_indices_streams)
-        stream->cancel();
+        if (stream)
+            stream->cancel();
 }
 
 // Implementation is split into static functions for ability
