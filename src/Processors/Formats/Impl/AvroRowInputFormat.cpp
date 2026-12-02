@@ -959,7 +959,7 @@ AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
 {
     decoder->init(*input_stream);
 
-    if (format_settings.kafka_schema_registry.consume_single_schema)
+    if (format_settings.kafka_schema_registry.consume_schema_strategy == FormatSettings::SchemaStrategy::SINGLE)
     {
         target_subject = format_settings.kafka_schema_registry.subject_name;
         auto schema = schema_registry->getSchemaForSubject(target_subject);
