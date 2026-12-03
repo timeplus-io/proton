@@ -38,7 +38,7 @@ steps:
     type: command
     node: [p1]
     shell: |
-      uuid=$(timeplusd client -h 127.1 -q "select uuid from system.tables where name='test_ssl_ca_pem'")
+      uuid=$(proton client -h 127.1 -q "select uuid from system.tables where name='test_ssl_ca_pem'")
       [ -n "$uuid" ] || { echo "FAIL: stream UUID not found"; exit 1; }
 
       pem_file=$(find /var/lib /tmp -name "broker_ca.pem" -path "*external_streams*${uuid}*" 2>/dev/null | head -1)
