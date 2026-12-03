@@ -271,18 +271,45 @@ struct StorageInMemoryCreateQuery
     String engine_full;
     String mode;
 
-    StorageInMemoryCreateQuery(String query_, String query_uuid_, String engine_full_, String mode_)
-        : query(std::move(query_)), query_uuid(std::move(query_uuid_)), engine_full(std::move(engine_full_)), mode(std::move(mode_)) {}
+    /// The same three statements formatted with the secret setting values hidden, for the readers that may not
+    /// see secrets (`system.tables`). Empty when hiding changes nothing, so the common case costs no memory;
+    /// the getters below fall back to the verbatim form.
+    String query_without_secrets;
+    String query_uuid_without_secrets;
+    String engine_full_without_secrets;
 
-    void setQuery(const String & query_) { query = query_; }
-    void setQueryUUID(const String & query_uuid_) { query_uuid = query_uuid_; }
-    void setEngineFull(const String & engine_full_) { engine_full = engine_full_; }
-    void setMode(const String & mode_) { mode = mode_; }
+    StorageInMemoryCreateQuery(
+        String query_,
+        String query_uuid_,
+        String engine_full_,
+        String mode_,
+        String query_without_secrets_ = {},
+        String query_uuid_without_secrets_ = {},
+        String engine_full_without_secrets_ = {})
+        : query(std::move(query_))
+        , query_uuid(std::move(query_uuid_))
+        , engine_full(std::move(engine_full_))
+        , mode(std::move(mode_))
+        , query_without_secrets(std::move(query_without_secrets_))
+        , query_uuid_without_secrets(std::move(query_uuid_without_secrets_))
+        , engine_full_without_secrets(std::move(engine_full_without_secrets_))
+    {
+    }
 
     const String & getQuery() const { return query; }
     const String & getQueryUUID() const { return query_uuid; }
     const String & getEngineFull() const { return engine_full; }
     const String & getMode() const { return mode; }
+
+    const String & getQueryWithoutSecrets() const { return query_without_secrets.empty() ? query : query_without_secrets; }
+    const String & getQueryUUIDWithoutSecrets() const
+    {
+        return query_uuid_without_secrets.empty() ? query_uuid : query_uuid_without_secrets;
+    }
+    const String & getEngineFullWithoutSecrets() const
+    {
+        return engine_full_without_secrets.empty() ? engine_full : engine_full_without_secrets;
+    }
 };
 
 using StorageInMemoryCreateQueryPtr = std::shared_ptr<const StorageInMemoryCreateQuery>;

@@ -1,0 +1,39 @@
+lazy=1 after attach, resident>0	false
+5
+lazy=1 after pk query, resident>0	true
+lazy=0 after attach, resident>0	true
+lazy=0 with budget after attach, resident>0	false
+bounded after WAL recovery	2	2
+2
+2
+bounded disk part type	Wide
+bounded after attach loaded parts	0
+4
+bounded after non-pk query loaded parts	0
+2
+1	true
+2	false
+2
+1	false
+2	true
+2
+1	true
+2	false
+mutated loaded parts	1
+2
+mutated after pk query loaded parts	1
+mutated after attach loaded parts	0
+2
+mutated after reload loaded parts	1
+2
+shared eviction	1	false
+shared eviction	2	false
+shared eviction	3	true
+eager bounded loaded parts	1
+eager bounded after attach	2	0
+2
+2
+eager bounded after pk queries loaded parts	1
+stream create-time limit loaded parts	2
+2
+stream after pk query loaded parts	2

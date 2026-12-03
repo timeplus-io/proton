@@ -46,7 +46,7 @@ bool ASTStorage::isLocal() const noexcept
     return false;
 }
 
-const char * mapCreateType(ASTCreateQuery::Type type)
+const char * mapCreateType(ASTCreateQuery::Type type, bool is_input)
 {
     switch (type)
     {
@@ -65,7 +65,7 @@ const char * mapCreateType(ASTCreateQuery::Type type)
         case ASTCreateQuery::Type::NullStream:
             return "NULL STREAM";
         case ASTCreateQuery::Type::ExternalStream:
-            return "EXTERNAL STREAM";
+            return is_input ? "INPUT" : "EXTERNAL STREAM";
         case ASTCreateQuery::Type::ExternalTable:
             return "EXTERNAL TABLE";
         case ASTCreateQuery::Type::Dictionary:
@@ -348,7 +348,7 @@ void ASTCreateQuery::formatQueryImpl(const FormatSettings & settings, FormatStat
         /// proton : ends
 
         /// proton: starts.
-        const auto * what = mapCreateType(type);
+        const auto * what = mapCreateType(type, is_input);
 
         settings.ostr
             << (settings.hilite ? hilite_keyword : "")
@@ -461,7 +461,10 @@ void ASTCreateQuery::formatQueryImpl(const FormatSettings & settings, FormatStat
         storage_to_format = storage->clone();
 
     if (exec_script)
-        settings.ostr << settings.nl_or_ws << "AS $$\n" << *exec_script << "\n$$";
+        /// Emit the script verbatim between the $$ markers: adding newlines here makes
+        /// the statement grow a blank line inside the body on every parse/format
+        /// round trip (e.g. each ALTER STREAM ... MODIFY rewrites the metadata).
+        settings.ostr << settings.nl_or_ws << "AS $$" << *exec_script << "$$";
 
     if (storage_to_format)
         storage_to_format->formatImpl(settings, state, frame);

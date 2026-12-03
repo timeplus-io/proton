@@ -23,6 +23,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/FieldVisitorsAccurateComparison.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/Stopwatch.h>
 #include <base/JSON.h>
 #include <Common/logger_useful.h>
 #include <Compression/getCompressionCodecForFile.h>
@@ -34,6 +35,7 @@
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/TransactionLog.h>
 #include <Interpreters/Context.h>
+#include <fmt/ranges.h>
 
 
 namespace CurrentMetrics
@@ -582,19 +584,120 @@ void IMergeTreeDataPart::removeIfNeeded()
 }
 
 
+/// proton: starts.
+IMergeTreeDataPart::LoadedIndex::LoadedIndex(const MergeTreeData & storage_, Columns columns_)
+    : columns(std::move(columns_)), storage(storage_)
+{
+    for (const auto & column : columns)
+        accounted_bytes += column->allocatedBytes();
+
+    storage.addLoadedPrimaryIndexBytes(accounted_bytes);
+}
+
+IMergeTreeDataPart::LoadedIndex::~LoadedIndex()
+{
+    storage.removeLoadedPrimaryIndexBytes(accounted_bytes);
+}
+
+IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndex() const
+{
+    IndexPtr pinned_index;
+    bool loaded_now = false;
+    {
+        std::scoped_lock lock(index_mutex);
+        if (!index)
+        {
+            Stopwatch watch;
+            index = std::make_shared<LoadedIndex>(storage, loadIndex());
+            LOG_INFO(storage.log, "Loaded primary index for part {} in {} ms", name, watch.elapsedMilliseconds());
+            loaded_now = true;
+        }
+
+        primary_index_last_access = storage.nextPrimaryIndexAccessSequence();
+        pinned_index = index;
+    }
+
+    /// Plain cache hits add no bytes and cannot push the total over the limit.
+    if (loaded_now)
+        storage.evictPrimaryIndexesIfNeeded(*this);
+
+    return pinned_index;
+}
+
+void IMergeTreeDataPart::setIndex(Columns index_columns)
+{
+    setIndex(std::make_shared<LoadedIndex>(storage, std::move(index_columns)));
+}
+
+void IMergeTreeDataPart::setIndex(IndexPtr index_)
+{
+    chassert(index_);
+    {
+        std::scoped_lock lock(index_mutex);
+        if (index)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The index of data part can be set only once");
+
+        index = std::move(index_);
+        primary_index_last_access = storage.nextPrimaryIndexAccessSequence();
+    }
+
+    storage.evictPrimaryIndexesIfNeeded(*this);
+}
+
+void IMergeTreeDataPart::unloadIndex()
+{
+    std::scoped_lock lock(index_mutex);
+    index.reset();
+}
+
+std::optional<UInt64> IMergeTreeDataPart::getEvictableLastAccess() const
+{
+    /// Reloading needs the index file and the granularity; anything else must never be evicted.
+    if (!isStoredOnDisk() || !index_granularity.isInitialized())
+        return std::nullopt;
+
+    std::unique_lock lock(index_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !index)
+        return std::nullopt;
+
+    return primary_index_last_access;
+}
+
+bool IMergeTreeDataPart::tryUnloadIndex(UInt64 expected_last_access) const
+{
+    std::unique_lock lock(index_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !index || primary_index_last_access != expected_last_access)
+        return false;
+
+    /// Only this part's reference is released. Pinned copies (concurrent readers) and parts
+    /// sharing the index (mutation) keep the memory and its accounting alive; the bytes are
+    /// reclaimed when the last holder releases it.
+    index.reset();
+    return true;
+}
+/// proton: ends.
+
 UInt64 IMergeTreeDataPart::getIndexSizeInBytes() const
 {
+    std::scoped_lock lock(index_mutex);
     UInt64 res = 0;
-    for (const ColumnPtr & column : index)
-        res += column->byteSize();
+    /// proton: starts.
+    if (index)
+        for (const ColumnPtr & column : index->columns)
+            res += column->byteSize();
+    /// proton: ends.
     return res;
 }
 
 UInt64 IMergeTreeDataPart::getIndexSizeInAllocatedBytes() const
 {
+    std::scoped_lock lock(index_mutex);
     UInt64 res = 0;
-    for (const ColumnPtr & column : index)
-        res += column->allocatedBytes();
+    /// proton: starts.
+    if (index)
+        for (const ColumnPtr & column : index->columns)
+            res += column->allocatedBytes();
+    /// proton: ends.
     return res;
 }
 
@@ -678,7 +781,14 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
         loadChecksums(require_columns_checksums);
         loadIndexGranularity();
         calculateColumnsAndSecondaryIndicesSizesOnDisk();
-        loadIndex(); /// Must be called after loadIndexGranularity as it uses the value of `index_granularity`
+
+        /// With no cache limit, honor eager loading after initializing the index granularity.
+        /// A bounded cache loads indexes on first use. Eager loading could trigger eviction
+        /// while loadDataParts() holds the parts lock and waits for the part-loading tasks.
+        const auto settings = storage.getSettings();
+        if (!settings->primary_key_lazy_load && settings->primary_key_cache_max_bytes == 0)
+            getIndex();
+
         loadRowsCount(); /// Must be called after loadIndexGranularity() as it uses the value of `index_granularity`.
         loadPartitionAndMinMaxIndex();
         if (!parent_part)
@@ -787,8 +897,11 @@ void IMergeTreeDataPart::appendFilesOfIndexGranularity(Strings & /* files */) co
 {
 }
 
-void IMergeTreeDataPart::loadIndex()
+Columns IMergeTreeDataPart::loadIndex() const
 {
+    /// Memory for index must not be accounted as memory usage for query, because it belongs to a table.
+    MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
+
     /// It can be empty in case of mutations
     if (!index_granularity.isInitialized())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Index granularity is not loaded before index loading");
@@ -832,8 +945,10 @@ void IMergeTreeDataPart::loadIndex()
         if (!index_file->eof())
             throw Exception(ErrorCodes::EXPECTED_END_OF_FILE, "Index file {} is unexpectedly long", index_path);
 
-        index.assign(std::make_move_iterator(loaded_index.begin()), std::make_move_iterator(loaded_index.end()));
+        return Columns(std::make_move_iterator(loaded_index.begin()), std::make_move_iterator(loaded_index.end()));
     }
+
+    return {};
 }
 
 void IMergeTreeDataPart::appendFilesOfIndex(Strings & files) const
@@ -1451,7 +1566,7 @@ void IMergeTreeDataPart::storeVersionMetadata(bool force) const
     if (!wasInvolvedInTransaction() && !force)
         return;
 
-    LOG_TEST(storage.log, "Writing version for {} (creation: {}, removal {}, creation csn {})", name, version.creation_tid, version.removal_tid, version.creation_csn);
+    LOG_TEST(storage.log, "Writing version for {} (creation: {}, removal {}, creation csn {})", name, version.creation_tid, version.removal_tid, version.creation_csn.load());
     assert(storage.supportsTransactions());
 
     if (!isStoredOnDisk())
@@ -1518,7 +1633,7 @@ void IMergeTreeDataPart::appendRemovalTIDToVersionMetadata(bool clear) const
 static std::unique_ptr<ReadBufferFromFileBase> openForReading(const IDataPartStorage & part_storage, const String & filename)
 {
     size_t file_size = part_storage.getFileSize(filename);
-    return part_storage.readFile(filename, ReadSettings().adjustBufferSize(file_size), file_size, file_size);
+    return part_storage.readFile(filename, getReadSettings().adjustBufferSize(file_size), file_size, file_size);
 }
 
 void IMergeTreeDataPart::loadVersionMetadata() const
@@ -1617,7 +1732,10 @@ bool IMergeTreeDataPart::assertHasValidVersionMetadata() const
     try
     {
         size_t file_size = getDataPartStorage().getFileSize(TXN_VERSION_METADATA_FILE_NAME);
-        auto buf = getDataPartStorage().readFile(TXN_VERSION_METADATA_FILE_NAME, ReadSettings().adjustBufferSize(file_size), file_size, std::nullopt);
+        auto read_settings = getReadSettings().adjustBufferSize(file_size);
+        /// Avoid cannot allocated thread error. No need in threadpool read method here.
+        read_settings.local_fs_method = LocalFSReadMethod::pread;
+        auto buf = getDataPartStorage().readFile(TXN_VERSION_METADATA_FILE_NAME, read_settings, file_size, std::nullopt);
 
         readStringUntilEOF(content, *buf);
         ReadBufferFromString str_buf{content};
@@ -1638,7 +1756,7 @@ bool IMergeTreeDataPart::assertHasValidVersionMetadata() const
         WriteBufferFromOwnString expected;
         version.write(expected);
         tryLogCurrentException(storage.log, fmt::format("File {} contains:\n{}\nexpected:\n{}\nlock: {}\nname: {}",
-                                                        TXN_VERSION_METADATA_FILE_NAME, content, expected.str(), version.removal_tid_lock, name));
+                                                        TXN_VERSION_METADATA_FILE_NAME, content, expected.str(), version.removal_tid_lock.load(), name));
         return false;
     }
 }

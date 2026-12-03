@@ -4,7 +4,7 @@ on:
       ec2-image-id:
         type: string
         required: false
-        default: ami-042a37e33a285c22b
+        default: ami-04f1218570c6b2ec6
       ec2-instance-type:
         type: string
         required: false
@@ -12,15 +12,15 @@ on:
       key-name:
         type: string
         required: false
-        default: perf-long
+        default: proton-ci
       ec2-subnet-id:
         type: string
         required: false
-        default: subnet-0390bf48ec3e870ab
+        default: subnet-027f098f48bf5a452
       ec2-security-group-id:
         type: string
         required: false
-        default: sg-02993a2e1fa61b1c7
+        default: sg-01e55721a0b8d6b46
       ec2-volume-size:
         type: string
         required: false
@@ -142,8 +142,8 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
       - name: Start EC2 runner
         id: start-ec2-runner
-        # Temporary pin to the Node 24-compatible fork until the companion ec2-github-runner PR merges.
-        uses: yokofly/ec2-github-runner@522cb941f0d76565385ce7aeb6771bf58451ba1b
+        # Pinned to timeplus-io/ec2-github-runner main (Node 24 compatible, PR #3).
+        uses: timeplus-io/ec2-github-runner@d962b847c8b500e9bc25e4a1df62c9237c5c7e6a
         with:
           mode: ${{ inputs.run_mode }}
           github-token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
@@ -290,8 +290,8 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
       - name: Stop EC2 runner
-        # Keep the stop path on the same pinned fork revision as start.
-        uses: yokofly/ec2-github-runner@522cb941f0d76565385ce7aeb6771bf58451ba1b
+        # Keep the stop path on the same pinned revision as start.
+        uses: timeplus-io/ec2-github-runner@d962b847c8b500e9bc25e4a1df62c9237c5c7e6a
         with:
           mode: stop
           github-token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}

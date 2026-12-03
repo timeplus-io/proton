@@ -71,6 +71,15 @@ bool isNotFoundError(Aws::S3::S3Errors error)
         || error == Aws::S3::S3Errors::NO_SUCH_BUCKET;
 }
 
+/// Some S3-compatible services return an empty body for HeadObject 404.
+/// Treat the object as missing only when the SDK error type or HTTP status
+/// proves a not-found response; empty error messages are not enough.
+static bool isHeadObjectNotFound(const Aws::S3::S3Error & error)
+{
+    return isNotFoundError(error.GetErrorType())
+        || error.GetResponseCode() == Aws::Http::HttpResponseCode::NOT_FOUND;
+}
+
 ObjectInfo getObjectInfo(
     const S3::Client & client,
     const String & bucket,
@@ -122,7 +131,7 @@ bool objectExists(
     if (object_info)
         return true;
 
-    if (isNotFoundError(error.GetErrorType()))
+    if (isHeadObjectNotFound(error))
         return false;
 
     throw S3Exception(error.GetErrorType(),

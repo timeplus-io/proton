@@ -22,6 +22,7 @@
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <fmt/ranges.h>
 
 using namespace DB;
 
@@ -91,11 +92,18 @@ bool isSafePrimaryDataKeyType(const IDataType & data_type)
 class IndexAccess
 {
 public:
-    explicit IndexAccess(const RangesInDataParts & parts_) : parts(parts_) { }
+    explicit IndexAccess(const RangesInDataParts & parts_) : parts(parts_)
+    {
+        /// Pin every part's primary index once so getValue() neither re-acquires the
+        /// per-part index mutex nor dangles if the index is evicted while this splitter is alive.
+        indices.reserve(parts.size());
+        for (const auto & part : parts)
+            indices.push_back(part.data_part->getIndex());
+    }
 
     Values getValue(size_t part_idx, size_t mark) const
     {
-        const auto & index = parts[part_idx].data_part->index;
+        const auto & index = indices[part_idx]->columns;
         Values values(index.size());
         for (size_t i = 0; i < values.size(); ++i)
             index[i]->get(mark, values[i]);
@@ -114,6 +122,7 @@ public:
 
 private:
     const RangesInDataParts & parts;
+    std::vector<IMergeTreeDataPart::IndexPtr> indices;
 };
 
 

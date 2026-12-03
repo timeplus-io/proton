@@ -1,9 +1,10 @@
 #include <Storages/Iceberg/RestCatalog.h>
 
-#if USE_AVRO
+#if USE_AVRO && USE_AWS_S3
 #include <Core/Settings.h>
 #include <base/find_symbols.h>
 #include <Common/Base64.h>
+#include <Common/HTTPConnectionPool.h>
 #include <Common/checkStackSize.h>
 #include <Common/escapeForFileName.h>
 #include <Common/sendRequest.h>
@@ -36,6 +37,7 @@ extern const int AWS_ERROR;
 extern const int AUTHENTICATION_FAILED;
 extern const int BAD_ARGUMENTS;
 extern const int ICEBERG_CATALOG_ERROR;
+extern const int ICEBERG_CONFLICT_ERROR;
 extern const int LOGICAL_ERROR;
 }
 
@@ -337,7 +339,7 @@ std::string RestCatalog::retrieveGCPOAuthAccessToken() const
     request.add("metadata-flavor", "Google");
     const auto timeouts = DB::ConnectionTimeouts::getHTTPTimeouts(
         getContext()->getSettingsRef(), /*http_keep_alive_timeout_=*/Poco::Timespan(/*seconds=*/30, /*microseconds=*/0));
-    auto session = makeHTTPSession(url, timeouts);
+    auto session = makeHTTPSession(DB::HTTPConnectionGroupType::HTTP, url, timeouts);
     session->sendRequest(request);
 
     String token_json_raw;
@@ -411,7 +413,7 @@ std::string RestCatalog::retrieveAccessToken() const
 
     const auto & context = getContext();
     auto wb = DB::BuilderRWBufferFromHTTP(url)
-        .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
+        .withConnectionGroup(DB::HTTPConnectionGroupType::STORAGE)
         .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
         .withSettings(context->getReadSettings())
         .withTimeouts(DB::ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
@@ -463,19 +465,16 @@ std::unique_ptr<DB::ReadWriteBufferFromHTTP> RestCatalog::createReadBuffer(
         auto result_headers = getAuthHeaders(url.toString(), method, nullptr, update_token);
         std::move(headers.begin(), headers.end(), std::back_inserter(result_headers));
 
-        return std::make_unique<DB::ReadWriteBufferFromHTTP>(
-            url,
-            method,
-            /*out_stream_callback_=*/nullptr,
-            DB::ConnectionTimeouts::getHTTPTimeouts(
-                context->getSettingsRef(), /*http_keep_alive_timeout_=*/Poco::Timespan(/*seconds=*/30, /*microseconds=*/0)),
-            credentials,
-            /*max_redirects=*/0,
-            DBMS_DEFAULT_BUFFER_SIZE,
-            getContext()->getReadSettings(),
-            result_headers,
-            &getContext()->getRemoteHostFilter(),
-            /*delay_initialization_=*/false);
+        return DB::BuilderRWBufferFromHTTP(url)
+            .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
+            .withMethod(method)
+            .withSettings(getContext()->getReadSettings())
+            .withTimeouts(DB::ConnectionTimeouts::getHTTPTimeouts(
+                context->getSettingsRef(), /*http_keep_alive_timeout_=*/Poco::Timespan(/*seconds=*/30, /*microseconds=*/0)))
+            .withHeaders(result_headers)
+            .withHostFilter(&getContext()->getRemoteHostFilter())
+            .withDelayInit(false)
+            .create(credentials);
     };
 
     LOG_TEST(log, "Requesting: {}", url.toString());
@@ -588,6 +587,7 @@ void RestCatalog::createTable(
         headers.emplace_back(header.name, header.value);
 
     auto resp = DB::sendRequest(
+        DB::HTTPConnectionGroupType::STORAGE,
         endpoint,
         Poco::Net::HTTPRequest::HTTP_POST,
         /*query_id=*/"",
@@ -660,6 +660,7 @@ void RestCatalog::deleteTable(const std::string & namespace_name, const std::str
         headers.emplace_back(header.name, header.value);
 
     auto resp = DB::sendRequest(
+        DB::HTTPConnectionGroupType::STORAGE,
         endpoint,
         Poco::Net::HTTPRequest::HTTP_DELETE,
         /*query_id=*/"",
@@ -685,11 +686,18 @@ void extractTableMetadata(const std::string & json_str, TableMetadata & result, 
 
     auto metadata_object = object->get("metadata").extract<Poco::JSON::Object::Ptr>();
     if (!metadata_object)
-        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
+        throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Cannot parse table metadata json string");
 
+    if (!metadata_object->has("format-version"))
+        throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Table metadata missing required field: format-version");
     int format_version = metadata_object->getValue<int>("format-version");
     result.setFormatVersion(format_version);
-    result.setSequenceNumber(metadata_object->getValue<uint64_t>("last-sequence-number"));
+
+    /// last-sequence-number is v2+ only; v1 tables omit it
+    result.setSequenceNumber(metadata_object->optValue<uint64_t>("last-sequence-number", 0));
+
+    if (!metadata_object->has("table-uuid"))
+        throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Table metadata missing required field: table-uuid");
     result.setTableUUID(metadata_object->getValue<std::string>("table-uuid"));
 
     int64_t snapshot_id = 0;
@@ -702,20 +710,31 @@ void extractTableMetadata(const std::string & json_str, TableMetadata & result, 
     auto snapshots = metadata_object->get("snapshots");
     if (!snapshots.isEmpty() && snapshots.isArray())
     {
-        auto snapshots_array = snapshots.extract<Poco::JSON::Array::Ptr>();
+        const auto & snapshots_array = snapshots.extract<Poco::JSON::Array::Ptr>();
         for (size_t i = 0; i < snapshots_array->size(); i++)
         {
             auto snapshot_obj = snapshots_array->get(static_cast<uint32_t>(i)).extract<Poco::JSON::Object::Ptr>();
+            if (!snapshot_obj->has("snapshot-id"))
+                throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Snapshot missing required field: snapshot-id");
             if (snapshot_obj->getValue<int64_t>("snapshot-id") == snapshot_id)
             {
                 Snapshot snapshot;
                 snapshot.snapshot_id = snapshot_id;
-                snapshot.sequence_number = snapshot_obj->getValue<uint64_t>("sequence-number");
+                /// sequence-number is v2+ only; v1 snapshots omit it
+                snapshot.sequence_number = snapshot_obj->optValue<uint64_t>("sequence-number", 0);
+                if (!snapshot_obj->has("timestamp-ms"))
+                    throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Snapshot missing required field: timestamp-ms");
                 snapshot.timestamp_ms = snapshot_obj->getValue<int64_t>("timestamp-ms");
+                if (!snapshot_obj->has("manifest-list"))
+                    throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Snapshot missing required field: manifest-list");
                 snapshot.manifest_list = snapshot_obj->getValue<std::string>("manifest-list");
                 snapshot.schema_id = snapshot_obj->optValue<int64_t>("schema-id", 0);
 
                 auto summary_obj = snapshot_obj->get("summary").extract<Poco::JSON::Object::Ptr>();
+                if (!summary_obj)
+                    throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Snapshot missing required field: summary");
+                if (!summary_obj->has("operation"))
+                    throw DB::Exception(DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Snapshot summary missing required field: operation");
                 snapshot.summary.operation = summary_obj->getValue<std::string>("operation");
                 /// summary optional fields
                 if (summary_obj->has("added-files-size"))
@@ -848,6 +867,7 @@ void RestCatalog::commitTable(
     auto request_body = payload_json->str();
 
     auto resp = DB::sendRequest(
+        DB::HTTPConnectionGroupType::STORAGE,
         Poco::URI(endpoint),
         Poco::Net::HTTPRequest::HTTP_POST,
         /*query_id=*/"",
@@ -859,8 +879,12 @@ void RestCatalog::commitTable(
         getLogger("IcebergRestCatalog::commitTable"));
 
     if (resp.second >= 300)
+    {
+        if (resp.second == 409)
+            throw DB::Exception(DB::ErrorCodes::ICEBERG_CONFLICT_ERROR, "Failed to commit table, HTTP response code={}, body={}", resp.second, resp.first);
         throw DB::Exception(
             DB::ErrorCodes::ICEBERG_CATALOG_ERROR, "Failed to commit table, HTTP response code={}, body={}", resp.second, resp.first);
+    }
 
     extractTableMetadata(resp.first, table_metadata, log);
 }

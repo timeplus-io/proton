@@ -9,6 +9,8 @@
 
 #include <base/shared_ptr_helper.h>
 
+#include <atomic>
+
 namespace CurrentMetrics
 {
 extern const Metric LocalThread;
@@ -31,6 +33,10 @@ public:
     bool squashInsert() const noexcept override { return false; }
     void startup() override;
 
+    /// Until the remote schema is fetched the in-memory columns are empty; gate MV builds on
+    /// real readiness instead of the default isReady()==true (which would build an empty header).
+    bool isReady() const override { return ready.load(); }
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -43,14 +49,11 @@ public:
 
     SinkToStoragePtr write(const ASTPtr & /*query*/, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr /*context*/) override;
 
+    void alter(const AlterCommands & params, ContextPtr context_, AlterLockHolder & alter_lock_holder) override;
+
     virtual String getType() const = 0;
 
     void updateTableSchema(bool retry_in_background);
-
-    void alter(const AlterCommands &, ContextPtr, AlterLockHolder &) override
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter command is not supported for external table yet");
-    }
 
 protected:
     StorageExternalTable(
@@ -96,6 +99,7 @@ private:
 
     const bool attach{false};
     std::unique_ptr<ThreadPool> background_jobs;
+    std::atomic<bool> ready = false;
 };
 
 }

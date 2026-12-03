@@ -53,6 +53,13 @@ ASTPtr ASTCreateSettingsProfileQuery::clone() const
 }
 
 
+/// `settings` are held outside `children`.
+bool ASTCreateSettingsProfileQuery::hasSecretParts() const
+{
+    return (settings && settings->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 void ASTCreateSettingsProfileQuery::formatImpl(const FormatSettings & format, FormatState &, FormatStateStacked) const
 {
     if (attach)
@@ -84,6 +91,9 @@ void ASTCreateSettingsProfileQuery::formatImpl(const FormatSettings & format, Fo
     if (to_roles && (!to_roles->empty() || alter))
         formatToRoles(*to_roles, format);
 }
+
+
+
 
 
 void ASTCreateSettingsProfileQuery::replaceCurrentUserTag(const String & current_user_name) const

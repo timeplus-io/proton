@@ -1,3 +1,4 @@
+#include <Storages/ExternalStream/Iceberg/Iceberg.h>
 #include <Storages/ExternalStream/Iceberg/IcebergSink.h>
 
 #if USE_AWS_S3 && USE_AVRO && USE_PARQUET
@@ -17,14 +18,20 @@
 #include <Storages/Iceberg/Manifest.h>
 #include <Storages/Iceberg/ManifestList.h>
 #include <Storages/Iceberg/Requirement.h>
+#include <Storages/Iceberg/SchemaProcessor.h>
 #include <Storages/Iceberg/Update.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
+#include <base/sleep.h>
 
 #include <parquet/arrow/writer.h>
 #include <parquet/metadata.h>
 #include <Compiler.hh>
 #include <ValidSchema.hh>
+
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 
 namespace DB
 {
@@ -47,6 +54,11 @@ String genKey(const String & prefix)
 
 }
 
+namespace ErrorCodes
+{
+extern const int ICEBERG_CONFLICT_ERROR;
+}
+
 namespace ExternalStream
 {
 
@@ -61,7 +73,8 @@ IcebergSink::IcebergSink(
     Apache::Iceberg::TableMetadata metadata_,
     std::list<Apache::Iceberg::ManifestList> current_manifest_lists,
     const Apache::Iceberg::CatalogPtr & catalog_,
-    ContextPtr context_)
+    ContextPtr context_,
+    IcebergCommitRetryPolicy retry_policy_)
     : SinkToStorage(sample_block_, ProcessorID::IcebergSinkID)
     , storage_id(storage_id_)
     , format(format_)
@@ -74,6 +87,7 @@ IcebergSink::IcebergSink(
     , format_settings(format_settings_)
     , min_upload_file_size(min_upload_file_size_)
     , max_upload_idle_seconds(max_upload_idle_seconds_)
+    , retry_policy(retry_policy_)
     , context(context_)
     , logger(getLogger("IcebergSink"))
 {
@@ -140,7 +154,15 @@ void IcebergSink::consume(Chunk chunk)
             std::nullopt,
             threadPoolCallbackRunner<void>(IOThreadPool::get(), "S3ParallelWrite"),
             context->getWriteSettings());
-        writer = FormatFactory::instance().getOutputFormatParallelIfPossible(format, *write_buf, sample_block, context, format_settings);
+
+        /// Iceberg readers resolve columns by field id, so the Parquet schema must carry the table's ids.
+        auto writer_settings = format_settings ? *format_settings : getFormatSettings(context);
+        Poco::JSON::Parser parser;
+        auto iceberg_schema = parser.parse(metadata.getSchemaJSON()).extract<Poco::JSON::Object::Ptr>();
+        writer_settings.parquet.field_ids = IcebergSchemaProcessor::traverseSchema(iceberg_schema->getArray("fields"));
+        writer_settings.parquet.use_custom_encoder = true;
+
+        writer = FormatFactory::instance().getOutputFormatParallelIfPossible(format, *write_buf, sample_block, context, writer_settings);
         writer->setAutoFlush();
     }
 
@@ -241,80 +263,111 @@ void IcebergSink::commit()
     /// TODO make sure that snapshot_id is not being used.
     auto snapshot_id = genSnapshotID();
     auto commit_uuid = UUIDHelpers::generateV4();
-    auto sequence_number = metadata.getSequenceNumber() + 1;
     size_t attempts = 0;
+    UInt64 wait_ms = retry_policy.min_wait_ms;
 
     /// The manifest files and manifest list must be generated before calling commitTable on the catalog.
     /// Otherwise, if it fails to write those files after it calls commitTable, the table will be in a bad state.
     generateManifest(commit_uuid);
     writeManifest();
 
-    /// TODO if commitTable fails later due to conflict (409), we should re-generate the manifest list (increase attempts).
-    generateManifestList(commit_uuid, snapshot_id, sequence_number, attempts);
-    writeManifestList();
-
-    const auto & current_manifest_list = manifest_lists.front();
-
-    auto total_data_files = current_manifest_list.added_files_count;
-    auto total_delete_files = current_manifest_list.deleted_files_count;
-    auto total_records = current_manifest_list.added_rows_count;
-    auto total_files_size = current_manifest.data_file.file_size_in_bytes;
-    auto total_position_deletes = 0;
-    auto total_equality_deletes = 0;
-
-    const auto & current_snapshot = metadata.getCurrentSnapshot();
-
-    if (current_snapshot.isValid())
+    Stopwatch total_timer;
+    while (true)
     {
-        total_data_files += std::stol(current_snapshot.summary.total_data_files);
-        total_delete_files += std::stol(current_snapshot.summary.total_delete_files);
-        total_records += std::stoll(current_snapshot.summary.total_records);
-        total_files_size += std::stoll(current_snapshot.summary.total_files_size);
-        total_position_deletes += std::stoll(current_snapshot.summary.total_position_deletes);
-        total_equality_deletes += std::stoll(current_snapshot.summary.total_equality_deletes);
+        auto sequence_number = metadata.getSequenceNumber() + 1;
+        generateManifestList(commit_uuid, snapshot_id, sequence_number, attempts);
+        writeManifestList();
+
+        const auto & current_manifest_list = manifest_lists.front();
+
+        auto total_data_files = current_manifest_list.added_files_count;
+        auto total_delete_files = current_manifest_list.deleted_files_count;
+        auto total_records = current_manifest_list.added_rows_count;
+        auto total_files_size = current_manifest.data_file.file_size_in_bytes;
+        auto total_position_deletes = 0;
+        auto total_equality_deletes = 0;
+
+        const auto & current_snapshot = metadata.getCurrentSnapshot();
+
+        if (current_snapshot.isValid())
+        {
+            total_data_files += std::stol(current_snapshot.summary.total_data_files);
+            total_delete_files += std::stol(current_snapshot.summary.total_delete_files);
+            total_records += std::stoll(current_snapshot.summary.total_records);
+            total_files_size += std::stoll(current_snapshot.summary.total_files_size);
+            total_position_deletes += std::stoll(current_snapshot.summary.total_position_deletes);
+            total_equality_deletes += std::stoll(current_snapshot.summary.total_equality_deletes);
+        }
+
+        Apache::Iceberg::Snapshot snapshot{
+            .snapshot_id = snapshot_id,
+            .parent_snapshot_id = metadata.getSnapshotID() < 0 ? std::nullopt : std::optional<uint64_t>(metadata.getSnapshotID()),
+            .sequence_number = sequence_number,
+            .timestamp_ms = UTCMilliseconds::now(),
+            .manifest_list = current_manifest_list_uri,
+            .summary = {
+                /// TODO make this a enum
+                .operation = "append",
+                .added_files_size = fmt::format("{}", current_manifest.data_file.file_size_in_bytes),
+                .added_data_files = "1",
+                .added_records = fmt::format("{}", current_manifest_list.added_rows_count),
+                /// FIXME all total_ fields
+                .total_data_files = std::to_string(total_data_files),
+                .total_delete_files = std::to_string(total_delete_files),
+                .total_records = std::to_string(total_records),
+                .total_files_size = std::to_string(total_files_size),
+                .total_position_deletes = std::to_string(total_position_deletes),
+                .total_equality_deletes = std::to_string(total_equality_deletes),
+            },
+            .schema_id = metadata.getCurrentSchemaID(),
+        };
+
+        Apache::Iceberg::Updates updates;
+        updates.reserve(2);
+        updates.push_back(std::make_unique<Apache::Iceberg::AddSnopshotUpdate>(snapshot));
+        updates.push_back(
+            std::make_unique<Apache::Iceberg::SetSnapshotRefUpdate>(Apache::Iceberg::SnapshotReference{
+                .name = "main",
+                .type = "branch",
+                .snapshot_id = snapshot_id,
+            }));
+
+        Apache::Iceberg::Requirements requirements;
+        requirements.reserve(2);
+        if (metadata.getSnapshotID() > 0)
+            requirements.push_back(std::make_unique<Apache::Iceberg::AssertRefSnapshotID>("main", metadata.getSnapshotID()));
+        requirements.push_back(std::make_unique<Apache::Iceberg::AssertTableUUID>(metadata.getTableUUID()));
+
+        try
+        {
+            catalog->commitTable(storage_id.getDatabaseName(), storage_id.getTableName(), requirements, updates, metadata);
+            return;
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::ICEBERG_CONFLICT_ERROR)
+                throw;
+
+            if (attempts >= retry_policy.num_retries)
+                throw Exception(
+                    ErrorCodes::ICEBERG_CONFLICT_ERROR, "Iceberg commit failed after {} retries: {}", attempts, e.displayText());
+
+            if (static_cast<UInt64>(total_timer.elapsedMilliseconds()) >= retry_policy.total_timeout_ms)
+                throw Exception(
+                    ErrorCodes::ICEBERG_CONFLICT_ERROR,
+                    "Iceberg commit timed out after {}ms ({} attempts): {}",
+                    total_timer.elapsedMilliseconds(),
+                    attempts,
+                    e.displayText());
+
+            LOG_WARNING(logger, "Iceberg commit conflict (409), attempt={}, retrying in {}ms", attempts, wait_ms);
+
+            sleepForMilliseconds(wait_ms);
+            wait_ms = std::min(wait_ms * 2, retry_policy.max_wait_ms);
+            ++attempts;
+            refreshTableState();
+        }
     }
-
-    Apache::Iceberg::Snapshot snapshot{
-        .snapshot_id = snapshot_id,
-        .parent_snapshot_id = metadata.getSnapshotID() < 0 ? std::nullopt : std::optional<uint64_t>(metadata.getSnapshotID()),
-        .sequence_number = sequence_number,
-        .timestamp_ms = UTCMilliseconds::now(),
-        .manifest_list = current_manifest_list_uri,
-        .summary = {
-            /// TODO make this a enum
-            .operation = "append",
-            .added_files_size = fmt::format("{}", current_manifest.data_file.file_size_in_bytes),
-            .added_data_files = "1",
-            .added_records = fmt::format("{}", current_manifest_list.added_rows_count),
-            /// FIXME all total_ fields
-            .total_data_files = std::to_string(total_data_files),
-            .total_delete_files = std::to_string(total_delete_files),
-            .total_records = std::to_string(total_records),
-            .total_files_size = std::to_string(total_files_size),
-            .total_position_deletes = std::to_string(total_position_deletes),
-            .total_equality_deletes = std::to_string(total_equality_deletes),
-        },
-        .schema_id = metadata.getCurrentSchemaID(),
-    };
-
-    Apache::Iceberg::Updates updates;
-    updates.reserve(2);
-    updates.push_back(std::make_unique<Apache::Iceberg::AddSnopshotUpdate>(snapshot));
-    updates.push_back(std::make_unique<Apache::Iceberg::SetSnapshotRefUpdate>(Apache::Iceberg::SnapshotReference{
-        .name = "main",
-        .type = "branch",
-        .snapshot_id = snapshot_id,
-    }));
-
-    Apache::Iceberg::Requirements requirements;
-    requirements.reserve(2);
-    if (metadata.getSnapshotID() > 0)
-        requirements.push_back(std::make_unique<Apache::Iceberg::AssertRefSnapshotID>("main", metadata.getSnapshotID()));
-    requirements.push_back(std::make_unique<Apache::Iceberg::AssertTableUUID>(metadata.getTableUUID()));
-
-    /// TODO
-    /// Retry on failure. When retry, should re-generate the manifest list path (increase attempts).
-    catalog->commitTable(storage_id.getDatabaseName(), storage_id.getTableName(), requirements, updates, metadata);
 }
 
 void IcebergSink::writeManifestList() const
@@ -465,6 +518,11 @@ void IcebergSink::generateManifest(const UUID & commit_uuid)
     current_manifest = std::move(manifest);
 }
 
+void IcebergSink::refreshTableState()
+{
+    catalog->getTableMetadata(storage_id.getDatabaseName(), storage_id.getTableName(), metadata);
+    manifest_lists = Iceberg::fetchManifestList(metadata, s3_configuration, logger);
+}
 
 }
 }

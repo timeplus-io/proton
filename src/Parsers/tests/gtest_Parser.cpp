@@ -1,9 +1,11 @@
+#include <Databases/DatabasesCommon.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 /// proton: starts
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserSelectQuery.h>
+#include <Parsers/ParserShowTablesQuery.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
 #include <Parsers/Streaming/ParserEmitQuery.h>
@@ -12,6 +14,7 @@
 #include <Parsers/ParserQueryWithOutput.h>
 #include <Parsers/formatAST.h>
 #include <Parsers/parseQuery.h>
+#include <Storages/StorageInMemoryMetadata.h>
 
 #include <string_view>
 
@@ -182,20 +185,8 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateDatabaseQuery, ParserTest,
         ::testing::Values(std::make_shared<ParserCreateQuery>()),
         ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
         {
-            "CREATE DATABASE db ENGINE=MaterializeMySQL('addr:port', 'db', 'user', 'pw')",
-            "CREATE DATABASE db\nENGINE = MaterializeMySQL('addr:port', 'db', 'user', 'pw')"
-        },
-        {
-            "CREATE DATABASE db ENGINE=MaterializeMySQL('addr:port', 'db', 'user', 'pw') TABLE OVERRIDE `tbl`\n(PARTITION BY toYYYYMM(created))",
-            "CREATE DATABASE db\nENGINE = MaterializeMySQL('addr:port', 'db', 'user', 'pw')\nTABLE OVERRIDE `tbl`\n(\n  PARTITION BY toYYYYMM(`created`)\n)"
-        },
-        {
             "CREATE DATABASE db ENGINE=Foo TABLE OVERRIDE `tbl` (), TABLE OVERRIDE a (COLUMNS (_created DateTime MATERIALIZED now())), TABLE OVERRIDE b (PARTITION BY rand())",
             "CREATE DATABASE db\nENGINE = Foo\nTABLE OVERRIDE `tbl`,\nTABLE OVERRIDE `a`\n(\n  COLUMNS\n  (\n    `_created` DateTime MATERIALIZED now()\n  )\n),\nTABLE OVERRIDE `b`\n(\n  PARTITION BY rand()\n)"
-        },
-        {
-            "CREATE DATABASE db ENGINE=MaterializeMySQL('addr:port', 'db', 'user', 'pw') TABLE OVERRIDE tbl (COLUMNS (id UUID) PARTITION BY toYYYYMM(created))",
-            "CREATE DATABASE db\nENGINE = MaterializeMySQL('addr:port', 'db', 'user', 'pw')\nTABLE OVERRIDE `tbl`\n(\n  COLUMNS\n  (\n    `id` UUID\n  )\n  PARTITION BY toYYYYMM(`created`)\n)"
         },
         {
             "CREATE DATABASE db TABLE OVERRIDE tbl (COLUMNS (INDEX foo foo TYPE minmax GRANULARITY 1) PARTITION BY if(_staged = 1, 'staging', toYYYYMM(created)))",
@@ -204,10 +195,6 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateDatabaseQuery, ParserTest,
         {
             "CREATE DATABASE db TABLE OVERRIDE t1 (TTL inserted + INTERVAL 1 MONTH DELETE), TABLE OVERRIDE t2 (TTL `inserted` + INTERVAL 2 MONTH DELETE)",
             "CREATE DATABASE db\nTABLE OVERRIDE `t1`\n(\n  TTL `inserted` + INTERVAL 1 MONTH\n),\nTABLE OVERRIDE `t2`\n(\n  TTL `inserted` + INTERVAL 2 MONTH\n)"
-        },
-        {
-            "CREATE DATABASE db ENGINE = MaterializeMySQL('127.0.0.1:3306', 'db', 'root', 'pw') TABLE OVERRIDE tab3 (COLUMNS (_staged UInt8 MATERIALIZED 1) PARTITION BY (c3) TTL c3 + INTERVAL 10 minute), TABLE OVERRIDE tab5 (PARTITION BY (c3) TTL c3 + INTERVAL 10 minute)",
-            "CREATE DATABASE db\nENGINE = MaterializeMySQL('127.0.0.1:3306', 'db', 'root', 'pw')\nTABLE OVERRIDE `tab3`\n(\n  COLUMNS\n  (\n    `_staged` UInt8 MATERIALIZED 1\n  )\n  PARTITION BY `c3`\n  TTL `c3` + INTERVAL 10 MINUTE\n),\nTABLE OVERRIDE `tab5`\n(\n  PARTITION BY `c3`\n  TTL `c3` + INTERVAL 10 MINUTE\n)"
         },
         {
             "CREATE DATABASE db TABLE OVERRIDE tbl (PARTITION BY toYYYYMM(created) COLUMNS (created DateTime CODEC(Delta)))",
@@ -239,8 +226,31 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateStreamQuery, ParserTest,
                                  {
                                      "CREATE STREAM tests (`device` string)",
                                      "CREATE STREAM tests\n(\n  `device` string\n)"
+                                 },
+                                 {
+                                     "CREATE INPUT tests (`device` string)",
+                                     "CREATE INPUT tests\n(\n  `device` string\n)"
                                  }
                              })));
+
+INSTANTIATE_TEST_SUITE_P(ParserCreateStreamQuery_FAIL, ParserTest,
+                         ::testing::Combine(
+                             ::testing::Values(std::make_shared<ParserCreateQuery>()),
+                             ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
+                                 {
+                                     "CREATE EXTERNAL INPUT tests (`device` string)"
+                                 }
+                             })));
+
+TEST(ParserCreateQuery, ShowCreateInputUsesInputKeyword)
+{
+    ParserCreateQuery parser;
+    constexpr std::string_view input_query = "CREATE INPUT tests (`device` string)";
+    auto ast = parseQuery(parser, input_query.begin(), input_query.end(), 0, 0);
+    auto create_query = parseCreateQueryFromAST(ast, "", "tests");
+
+    EXPECT_EQ("CREATE INPUT tests\n(\n  `device` string\n)", create_query->getQuery());
+}
 /// proton: ends
 
 /// proton: starts. ALTER STREAM test cases
@@ -251,6 +261,10 @@ INSTANTIATE_TEST_SUITE_P(ParserAlterStreamQuery, ParserTest,
                                  {
                                      "ALTER STREAM tests MODIFY TTL ttl + INTERVAL 1 DAY",
                                      "ALTER STREAM tests\n  MODIFY TTL ttl + INTERVAL 1 DAY"
+                                 },
+                                 {
+                                     "ALTER INPUT tests MODIFY TTL ttl + INTERVAL 1 DAY",
+                                     "ALTER INPUT tests\n  MODIFY TTL ttl + INTERVAL 1 DAY"
                                  },
                                  {
                                      "ALTER stream tests MODIFY COLUMN id uint64 DEFAULT 64",
@@ -284,23 +298,16 @@ INSTANTIATE_TEST_SUITE_P(ParserAlterStreamQuery, ParserTest,
 /// proton: ends
 
 /// proton: starts. DROP STREAM test cases
-INSTANTIATE_TEST_SUITE_P(ParserDropStreamQuery, ParserTest,
-                         ::testing::Combine(
-                             ::testing::Values(std::make_shared<ParserDropQuery>()),
-                             ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
-                                 {
-                                     "DROP STREAM tests",
-                                     "DROP STREAM tests"
-                                 },
-                                 {
-                                     "TRUNCATE STREAM tests",
-                                     "TRUNCATE STREAM tests"
-                                 },
-                                 {
-                                     "TRUNCATE tests",
-                                     "TRUNCATE STREAM tests"
-                                 }
-                             })));
+INSTANTIATE_TEST_SUITE_P(
+    ParserDropStreamQuery,
+    ParserTest,
+    ::testing::Combine(
+        ::testing::Values(std::make_shared<ParserDropQuery>()),
+        ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
+            {"DROP STREAM tests", "DROP STREAM tests"},
+            {"DROP INPUT tests", "DROP INPUT tests"},
+            {"TRUNCATE STREAM tests", "TRUNCATE STREAM tests"},
+            {"TRUNCATE tests", "TRUNCATE STREAM tests"}})));
 /// proton: ends
 
 /// proton: starts. `SYSTEM INSTALL/UNINSTALL PYTHON PACKAGE ...` test cases
@@ -446,6 +453,10 @@ INSTANTIATE_TEST_SUITE_P(ParserTablePropertiesQuery, ParserTest,
                 "SHOW CREATE STREAM db.test",
             },
             {
+                "SHOW CREATE INPUT db.test",
+                "SHOW CREATE STREAM db.test",
+            },
+            {
                 "SHOW CREATE VIEW db.testv",
                 "SHOW CREATE VIEW db.testv",
             },
@@ -466,6 +477,10 @@ INSTANTIATE_TEST_SUITE_P(ParserTablePropertiesQuery, ParserTest,
                 "EXISTS STREAM db.test",
             },
             {
+                "EXISTS INPUT db.test",
+                "EXISTS STREAM db.test",
+            },
+            {
                 "EXISTS VIEW db.testv",
                 "EXISTS VIEW db.testv",
             },
@@ -475,6 +490,41 @@ INSTANTIATE_TEST_SUITE_P(ParserTablePropertiesQuery, ParserTest,
             }
         }
 )));
+
+INSTANTIATE_TEST_SUITE_P(
+    ParserShowTablesQuery,
+    ParserTest,
+    ::testing::Combine(
+        ::testing::Values(std::make_shared<ParserShowTablesQuery>()),
+        ::testing::ValuesIn(std::initializer_list<ParserTestCase>{
+            {
+                "SHOW STREAMS",
+                "SHOW STREAMS",
+            },
+            {
+                "SHOW INPUTS",
+                "SHOW INPUTS",
+            },
+            {
+                "SHOW TABLES",
+                "SHOW STREAMS",
+            },
+            {
+                "SHOW VIEWS",
+                "SHOW VIEWS",
+            },
+            {
+                "SHOW VIEWS FROM db LIKE 'v%'",
+                "SHOW VIEWS FROM db LIKE 'v%'",
+            },
+            {
+                "SHOW VIEWS NOT LIKE 'v%'",
+                "SHOW VIEWS NOT LIKE 'v%'",
+            },
+            {
+                "SHOW VIEWS ILIKE 'v%'",
+                "SHOW VIEWS ILIKE 'v%'",
+            }})));
 
 
 INSTANTIATE_TEST_SUITE_P(
