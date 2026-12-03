@@ -55,10 +55,12 @@
 #include <Poco/URI.h>
 
 /// proton: starts
-#include <base/defines.h>
-#include <Formats/KafkaSchemaRegistry.h>
 #include <Formats/Avro/Schemas.h>
+#include <Formats/FormatSettings.h>
+#include <Formats/KafkaSchemaRegistry.h>
 #include <IO/WriteBufferFromFile.h>
+#include <Processors/Formats/Impl/RawConfluentRowInputFormat.h>
+#include <base/defines.h>
 /// proton: ends
 
 namespace DB
@@ -957,10 +959,11 @@ AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
 {
     decoder->init(*input_stream);
 
-    if (format_settings.kafka_schema_registry.consume_single_schema)
+    if (format_settings.kafka_schema_registry.consume_schema_strategy == FormatSettings::SchemaStrategy::SINGLE)
     {
-        auto schema = schema_registry->getSchemaForSubject(format_settings.kafka_schema_registry.subject_name);
-        target_schema_id = schema.first; 
+        target_subject = format_settings.kafka_schema_registry.subject_name;
+        auto schema = schema_registry->getSchemaForSubject(target_subject);
+        target_schema_id = schema.first;
     }
 }
 
@@ -997,9 +1000,11 @@ bool AvroConfluentRowInputFormat::readRow(MutableColumns & columns, RowReadExten
     SchemaId schema_id = KafkaSchemaRegistry::readSchemaId(*in);
     if (target_schema_id.has_value() && target_schema_id.value() != schema_id)
     {
-        /// Skip record with non-target schema id, we assume in a single io stream, there is no mixed schema records 
-        in->tryIgnore(in->available());
-        return false;
+        if (!schema_registry->isSchemaIdOfSubject(schema_id, target_subject))
+        {
+            in->tryIgnore(in->available());
+            return false;
+        }
     }
 
     const auto & deserializer = getOrCreateDeserializer(schema_id);
@@ -1284,6 +1289,11 @@ void registerInputFormatAvro(FormatFactory & factory)
 
         if (!settings.schema.format_schema.empty())
             throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "schema_registry_url and format_schema cannot be used at the same time");
+
+        /// When consume_schema_strategy is 'raw', decode the message by its schema and JSONify to string
+        if (settings.kafka_schema_registry.consume_schema_strategy == FormatSettings::SchemaStrategy::RAW)
+            return std::make_shared<RawConfluentRowInputFormat>(sample, buf, params, settings, "Avro");
+
         return std::make_shared<AvroConfluentRowInputFormat>(sample, buf, params, settings);
         /// proton: ends
     });

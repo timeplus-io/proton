@@ -40,6 +40,9 @@ public:
     /// Returns the schema ID and schema for a subject.
     std::pair<UInt32, avro::ValidSchema> getSchemaForSubject(const String & subject_name, bool force_refresh = false);
 
+    /// Whether `id` is the id of some registered version of `subject`.
+    bool isSchemaIdOfSubject(UInt32 id, const String & subject_name) const { return registry.isSchemaIdOfSubject(id, subject_name); }
+
 private:
     avro::ValidSchema fetchAndCompileSchema(UInt32 id);
     std::pair<UInt32, avro::ValidSchema> fetchAndCompileSchemaForSubject(const String & subject_name);

@@ -245,6 +245,7 @@ DB::Kafka::Conf Kafka::createConf(KafkaExternalStreamSettings settings_)
         WriteBufferFromFile wb{broker_ca_file};
         wb.write(ca_pem.data(), ca_pem.size());
         settings_.ssl_ca_cert_file = broker_ca_file;
+        wb.finalize();
     }
     return createConfFromSettings(settings_);
 }
@@ -439,6 +440,16 @@ void Kafka::validateSettings(const ExternalStreamSettingsPtr & new_settings, boo
                 "Kafka external stream with schema registry only supports 'ProtobufSingle' or 'Avro' data formats, "
                 "or `message_key_schema_name` for Avro-encoded keys");
         }
+
+        /// Validate consume_schema_strategy. An empty value means "resolve from subject_name_strategy".
+        const auto & strategy = new_settings->consume_schema_strategy.value;
+        if (!strategy.empty() && strategy != "single" && strategy != "all" && strategy != "raw")
+        {
+            throw Exception(
+                ErrorCodes::INVALID_SETTING_VALUE,
+                "Invalid value '{}' for consume_schema_strategy. Valid values: single, all, raw",
+                strategy);
+        }
     }
 
     if (!new_settings->message_key_schema_name.value.empty() && new_settings->kafka_schema_registry_url.value.empty())
@@ -500,6 +511,16 @@ void Kafka::validateColumns() const
                 "`sharding_expr` cannot be set when the `{}` column is defined",
                 ProtonConsts::RESERVED_MESSAGE_KEY);
     }
+
+    if (settings->getEffectiveConsumeSchemaStrategy() == "raw")
+    {
+        /// raw mode requires exactly one physical column of type String to hold raw message bytes
+        auto physical_columns = columns.get(GetColumnsOptions::Ordinary);
+        if (physical_columns.size() != 1 || !isString(physical_columns.front().type))
+            throw Exception(
+                ErrorCodes::INVALID_SETTING_VALUE,
+                "consume_schema_strategy='raw' requires exactly one String physical column to hold decoded JSON text");
+    }
 }
 
 void Kafka::validate(const ContextPtr & context) const
@@ -515,6 +536,13 @@ std::optional<UInt64> Kafka::totalRows(const Settings & settings_ref) const
 {
     /// Only optimize trivial count when one message represents one row.
     if (!settings->one_message_per_row.value)
+        return {};
+
+    /// With schema registry, `consume_schema_strategy='single'` silently skips messages that do not
+    /// match the stream's schema (a different schema id, or a sibling message type of the same
+    /// schema), so the stream yields fewer rows than the topic holds messages. Counting messages via
+    /// watermark offsets would over-count, hence fall back to the regular decode path.
+    if (hasSchemaRegistryUrl() && settings->getEffectiveConsumeSchemaStrategy() == "single")
         return {};
 
     const auto connection_timeout_ms = settings->connection_timeout_ms.value.totalMilliseconds();

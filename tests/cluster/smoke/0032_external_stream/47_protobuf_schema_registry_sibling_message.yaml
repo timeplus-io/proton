@@ -1,0 +1,220 @@
+tags:
+- protobuf
+- schema-registry
+
+description: |
+  With consume_schema_strategy='single', messages whose Confluent message indexes resolve to
+  another top-level message of the same schema ID must be skipped, like any other message that does
+  not match the stream's schema.
+
+  One topic schema defines two top-level messages, `Ignored` (declared first) and `User`. A topic
+  may mix both message types; Confluent framing then writes the same schema ID with different
+  message indexes for them.
+
+  Before the fix only the schema ID was compared, so an `Ignored` message was decoded as `Ignored`
+  and failed the read with NO_COLUMNS_SERIALIZED_TO_PROTOBUF_FIELDS ("Not found matches between the
+  names of the columns ... and the fields (ignored) of the message ..."), which poisoned every
+  subsequent read of the `User` stream. The `Ignored` stream had the symmetric problem.
+
+  Steps:
+    1. create kafka topic
+    2. register a schema with two top-level messages
+    3. create the `User` stream (schema_message_name = 'User', consume_schema_strategy = 'single')
+       and the `Ignored` stream (no schema_message_name: the schema's first message is used,
+       consume_schema_strategy = 'single')
+    4. produce User, Ignored, User, User, Ignored records, all with the same schema ID
+    5. assert the `User` stream returns only the three User rows
+    6. assert the `Ignored` stream returns only the two Ignored rows
+    7. assert `count()` returns the same number of rows as the decode pipeline yields (3 and 2),
+       not the raw message count of the topic (5) (#12488)
+
+cluster:
+- p1k1
+- p3k1
+
+steps:
+  # kafka topic: drop and create
+  - type: kafka
+    name: delete
+    topic: proto-sibling47
+
+  - type: kafka
+    name: create
+    topic: proto-sibling47
+    settings:
+      partitions: 1
+      replication: 1
+  - type: wait
+    time: 1
+
+  # kafka schema registry: drop the subject
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/proto-sibling47-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/proto-sibling47-value?permanent=true"
+  - type: wait
+    time: 1
+
+  # `Ignored` is deliberately declared first: without schema_message_name it is the default message.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/proto-sibling47-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref47; message Ignored { string ignored = 1; } message User { string name = 1; uint32 uid = 2; }"}'
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_sibling47;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_sibling47_ignored;
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_sibling47 (name string, uid uint32)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-sibling47',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      schema_message_name = 'User',
+      consume_schema_strategy = 'single';
+
+  # No schema_message_name: the stream consumes the schema's first message, `Ignored`.
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_sibling47_ignored (ignored string)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-sibling47',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      consume_schema_strategy = 'single';
+
+  - type: wait
+    time: 2
+
+  # Every record below shares one schema ID; `--schema-type` only changes the message indexes.
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"name":"alice","uid":1}' \
+      | rpk topic produce proto-sibling47 \
+          --schema-id topic \
+          --schema-type ref47.User \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"ignored":"stray-0"}' \
+      | rpk topic produce proto-sibling47 \
+          --schema-id topic \
+          --schema-type ref47.Ignored \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"name":"bob","uid":2}' '{"name":"carol","uid":3}' \
+      | rpk topic produce proto-sibling47 \
+          --schema-id topic \
+          --schema-type ref47.User \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"ignored":"stray-1"}' \
+      | rpk topic produce proto-sibling47 \
+          --schema-id topic \
+          --schema-type ref47.Ignored \
+          -f '%v{json}\n' \
+          --compression none
+  - type: wait
+    time: 1
+
+  # Before the fix both reads failed with NO_COLUMNS_SERIALIZED_TO_PROTOBUF_FIELDS.
+  - type: stream
+    name: external-stream-47-user
+    query: select name, uid from proto_sibling47 settings seek_to='earliest';
+    schema:
+      - name: name
+        type: string
+      - name: uid
+        type: uint32
+
+  - type: stream
+    name: external-stream-47-ignored
+    query: select ignored from proto_sibling47_ignored settings seek_to='earliest';
+    schema:
+      - name: ignored
+        type: string
+
+  - type: wait
+    time: 3
+
+  # The stray `Ignored` records are skipped, the `User` records are decoded, and records produced
+  # after a skipped one are still read: the stream is not poisoned.
+  - type: check
+    target_name: external-stream-47-user
+    expected_result:
+      - ['alice', 1]
+      - ['bob', 2]
+      - ['carol', 3]
+
+  - type: check
+    target_name: external-stream-47-ignored
+    expected_result:
+      - ['stray-0']
+      - ['stray-1']
+
+  # `count()` must run the same decode/filter pipeline instead of counting raw messages via watermark
+  # offsets: the topic holds 5 messages, but the `User` stream yields 3 rows and the `Ignored`
+  # stream 2 rows.
+  - type: stream
+    name: external-stream-47-user-count
+    query: select count() as cnt from table(proto_sibling47)
+    schema:
+      - name: cnt
+        type: uint64
+
+  - type: stream
+    name: external-stream-47-ignored-count
+    query: select count() as cnt from table(proto_sibling47_ignored)
+    schema:
+      - name: cnt
+        type: uint64
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-47-user-count
+    expected_result:
+      - [3]
+
+  - type: check
+    target_name: external-stream-47-ignored-count
+    expected_result:
+      - [2]
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_sibling47;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_sibling47_ignored;

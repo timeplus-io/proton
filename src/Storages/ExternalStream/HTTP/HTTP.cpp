@@ -108,7 +108,9 @@ try
     if (auto ca_pem = settings->ssl_ca_pem.value; !ca_pem.empty())
     {
         ca_file = tmpdir / "ca.pem";
-        WriteBufferFromFile(ca_file).write(ca_pem.data(), ca_pem.size());
+        WriteBufferFromFile wb{ca_file};
+        wb.write(ca_pem.data(), ca_pem.size());
+        wb.close();
     }
     else if (!settings->ssl_ca_cert_file.value.empty())
     {
@@ -118,7 +120,9 @@ try
     if (auto key_pem = settings->client_key.value; !key_pem.empty())
     {
         key_file = tmpdir / "key.pem";
-        WriteBufferFromFile(key_file).write(key_pem.data(), key_pem.size());
+        WriteBufferFromFile wb{key_file};
+        wb.write(key_pem.data(), key_pem.size());
+        wb.close();
     }
 
     for (const auto & ss : storage_settings)

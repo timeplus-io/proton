@@ -1169,7 +1169,12 @@ void ClientBase::resetOutput()
     logs_out_stream.reset();
 
     if (out_file_buf)
-        out_file_buf->finalize();
+    {
+        if (out_file_buf->isCanceled())
+            out_file_buf.reset();
+        else
+            out_file_buf->finalize();
+    }
     out_file_buf.reset();
 
     out_logs_buf.reset();

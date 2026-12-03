@@ -1,0 +1,267 @@
+tags:
+- protobuf
+- schema-registry
+
+description: |
+  consume_schema_strategy='single' must accept every registered version of the stream's subject,
+  not only the id of its latest version. Otherwise registering a new (compatible) schema version
+  silently orphans every previously produced frame: reads go from N rows to 0.
+
+  Regression scenario (#12495), with the sibling-message filtering of #12487 preserved across
+  versions:
+    1. create the topic and register schema v1, which defines two top-level messages,
+       `Ignored` and `Ev`
+    2. create an `Ev` stream (schema_message_name='Ev') and produce Ev, Ignored, Ev frames of v1
+    3. assert the stream returns only the two v1 Ev rows
+    4. register the BACKWARD-compatible v2, which adds an optional field to Ev
+    5. produce Ev, Ignored, Ev frames of v2
+    6. assert the stream returns the two v1 rows and the two v2 rows, and still no Ignored rows
+    7. assert count() returns 4, not the raw topic message count of 6
+    8. a second stream declared with the v2 shape (a, b, c) reads all four rows: the v2 frames
+       carry `c`, the v1 frames predate it and are decoded with `c` defaulted to ''
+
+cluster:
+- p1k1
+- p3k1
+
+steps:
+  # kafka topic: drop and create
+  - type: kafka
+    name: delete
+    topic: proto-evolve48
+
+  - type: kafka
+    name: create
+    topic: proto-evolve48
+    settings:
+      partitions: 1
+      replication: 1
+  - type: wait
+    time: 1
+
+  # kafka schema registry: drop the subject
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/proto-evolve48-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/proto-evolve48-value?permanent=true"
+  - type: wait
+    time: 1
+
+  # v1: Ignored is declared first, Ev second; the stream selects Ev by name.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/proto-evolve48-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref48; message Ignored { string ignored = 1; } message Ev { string a = 1; uint32 b = 2; }"}'
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_evolve48;
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_evolve48 (a string, b uint32)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-evolve48',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      schema_message_name = 'ref48.Ev',
+      consume_schema_strategy = 'single';
+
+  - type: wait
+    time: 2
+
+  # v1 frames. `--schema-id topic` makes rpk use the subject's current (v1) id.
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"a":"v1-1","b":1}' \
+      | rpk topic produce proto-evolve48 \
+          --schema-id topic \
+          --schema-type ref48.Ev \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"ignored":"v1-stray"}' \
+      | rpk topic produce proto-evolve48 \
+          --schema-id topic \
+          --schema-type ref48.Ignored \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"a":"v1-2","b":2}' \
+      | rpk topic produce proto-evolve48 \
+          --schema-id topic \
+          --schema-type ref48.Ev \
+          -f '%v{json}\n' \
+          --compression none
+  - type: wait
+    time: 1
+
+  - type: stream
+    name: external-stream-48-v1
+    query: select a, b from proto_evolve48 settings seek_to='earliest';
+    schema:
+      - name: a
+        type: string
+      - name: b
+        type: uint32
+
+  - type: wait
+    time: 3
+
+  # Only the v1 Ev records are decoded; the sibling Ignored record is skipped.
+  - type: check
+    target_name: external-stream-48-v1
+    expected_result:
+      - ['v1-1', 1]
+      - ['v1-2', 2]
+
+  # BACKWARD-compatible v2: Ev gains an optional field.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/proto-evolve48-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref48; message Ignored { string ignored = 1; } message Ev { string a = 1; uint32 b = 2; string c = 3; }"}'
+  - type: wait
+    time: 1
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"a":"v2-1","b":11,"c":"note-1"}' \
+      | rpk topic produce proto-evolve48 \
+          --schema-id topic \
+          --schema-type ref48.Ev \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"ignored":"v2-stray"}' \
+      | rpk topic produce proto-evolve48 \
+          --schema-id topic \
+          --schema-type ref48.Ignored \
+          -f '%v{json}\n' \
+          --compression none
+
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' '{"a":"v2-2","b":12,"c":"note-2"}' \
+      | rpk topic produce proto-evolve48 \
+          --schema-id topic \
+          --schema-type ref48.Ev \
+          -f '%v{json}\n' \
+          --compression none
+  - type: wait
+    time: 1
+
+  # The frames written before the evolution are still readable now that the subject has two
+  # versions, and the sibling messages of both versions are still skipped.
+  - type: stream
+    name: external-stream-48-all
+    query: select a, b from proto_evolve48 settings seek_to='earliest';
+    schema:
+      - name: a
+        type: string
+      - name: b
+        type: uint32
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-48-all
+    expected_result:
+      - ['v1-1', 1]
+      - ['v1-2', 2]
+      - ['v2-1', 11]
+      - ['v2-2', 12]
+
+  # `count()` must run the same decode/filter pipeline: the topic holds 6 messages, the stream
+  # yields 4 rows.
+  - type: stream
+    name: external-stream-48-count
+    query: select count() as cnt from table(proto_evolve48)
+    schema:
+      - name: cnt
+        type: uint64
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-48-count
+    expected_result:
+      - [4]
+
+  # A stream with the v2 shape sees all four rows. The v1 frames predate `c`, so they are decoded
+  # with the column defaulted.
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_evolve48_v2;
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_evolve48_v2 (a string, b uint32, c string)
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-evolve48',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      schema_message_name = 'ref48.Ev',
+      consume_schema_strategy = 'single';
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: external-stream-48-with-c
+    query: select a, b, c from proto_evolve48_v2 settings seek_to='earliest';
+    schema:
+      - name: a
+        type: string
+      - name: b
+        type: uint32
+      - name: c
+        type: string
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-48-with-c
+    expected_result:
+      - ['v1-1', 1, '']
+      - ['v1-2', 2, '']
+      - ['v2-1', 11, 'note-1']
+      - ['v2-2', 12, 'note-2']
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_evolve48;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_evolve48_v2;

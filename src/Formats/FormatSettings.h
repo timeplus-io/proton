@@ -348,17 +348,29 @@ struct FormatSettings
     } schema{};
 
     /// proton: starts
+
+     /// Controls how messages with different schema IDs are handled
+    enum class SchemaStrategy : uint8_t
+    {
+        SINGLE,
+        ALL,
+        RAW,
+    };
+
     struct
     {
         bool skip_cert_check = false;
         bool force_refresh_schema = false;
-        bool consume_single_schema = false; /// In one topic, there may be multiple mixed schema records (RecordNameStrategy for Avro for example)
+        SchemaStrategy consume_schema_strategy = SchemaStrategy::ALL;
         std::string url;
         std::string credentials;
         std::string private_key_file;
         std::string certificate_file;
         std::string ca_location;
         std::string subject_name; /// for schema subject name use to fetch the schema for writing
+        /// Protobuf only: which top-level message the schema's columns are inferred from. Empty
+        /// means the first message of the schema, which is what a single-message schema has.
+        std::string message_name;
     } kafka_schema_registry{};
     /// proton: ends
 

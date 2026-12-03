@@ -1,0 +1,280 @@
+tags:
+- protobuf
+- schema-registry
+
+description: |
+  Read a Protobuf schema that depends on another registered schema from a Kafka schema registry.
+  The subject schema imports "other46.proto", which is registered under a different subject and
+  linked through the `references` array of the schema registry response.
+
+  Before schema references were supported, the import could not be resolved, DescriptorPool::BuildFile
+  returned null and the DDL failed with "No message type in schema".
+
+  Steps:
+    1. create kafka topic
+    2. register the imported schema under its own subject
+    3. register the topic schema with a reference to the imported one
+    4. create the external stream WITHOUT a column list, so the schema is inferred from the registry
+       subject (this is what resolves the dependency graph)
+    5. assert that the inferred schema contains the field of the imported message type
+    6. produce records with rpk, which resolves the same reference to encode them, and read them
+       back through the external stream
+
+cluster:
+- p1k1
+- p3k1
+
+steps:
+  # kafka topic: drop and create
+  - type: kafka
+    name: delete
+    topic: proto-ingest46
+
+  - type: kafka
+    name: create
+    topic: proto-ingest46
+    settings:
+      partitions: 1
+      replication: 1
+  - type: wait
+    time: 1
+
+  # kafka schema registry: drop both subjects
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/other46-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/other46-value?permanent=true"
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/proto-ingest46-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/proto-ingest46-value?permanent=true"
+  - type: wait
+    time: 1
+
+  # the imported schema
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/other46-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref46; message Make { string name = 1; int32 year = 2; }"}'
+  - type: wait
+    time: 1
+
+  # the topic schema, importing the schema above and referencing its subject
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/proto-ingest46-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref46; import \"other46.proto\"; message User { string model = 1; Make make = 2; }",
+            "references": [{"name": "other46.proto", "subject": "other46-value", "version": 1}]}'
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_ref46;
+
+  - type: wait
+    time: 1
+
+  # No column list: the columns are inferred from the registry schema, which requires the
+  # `import "other46.proto"` to be resolved against the referenced subject.
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_ref46
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-ingest46',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081';
+
+  - type: wait
+    time: 2
+
+  # `model` comes from the topic schema itself
+  - type: stream
+    name: external-stream-46-1
+    query: select count() as model_columns from system.columns where table = 'proto_ref46' and name = 'model';
+    schema:
+      - name: model_columns
+        type: uint64
+
+  # `make` can only exist if the imported message type was resolved
+  - type: stream
+    name: external-stream-46-2
+    query: select count() as make_columns from system.columns where table = 'proto_ref46' and name like 'make%';
+    schema:
+      - name: make_columns
+        type: uint64
+
+  - type: wait
+    time: 2
+
+  - type: check
+    target_name: external-stream-46-1
+    expected_result:
+      - [1]
+
+  - type: check
+    target_name: external-stream-46-2
+    expected_result:
+      - [1]
+
+  # Produce records in Confluent wire format. rpk resolves the schema's `references` through the
+  # registry to encode the imported `Make` type, the same way Proton resolves it when reading.
+  - type: command
+    node: [k1]
+    shell: |
+      printf '%s\n' \
+        '{"model":"model1","make":{"name":"Toyota","year":2024}}' \
+        '{"model":"model2","make":{"name":"Honda","year":2020}}' \
+      | rpk topic produce proto-ingest46 \
+          --schema-id topic \
+          --schema-type ref46.User \
+          -f '%v{json}\n' \
+          --compression none
+  - type: wait
+    time: 2
+
+  # `make` is decoded from the imported message type; reading the rows proves the resolved
+  # descriptor works for actual messages, not only for schema inference.
+  - type: stream
+    name: external-stream-46-3
+    query: select model, make.name as make_name, make.year as make_year from proto_ref46 settings seek_to='earliest';
+    schema:
+      - name: model
+        type: string
+      - name: make_name
+        type: string
+      - name: make_year
+        type: int32
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: external-stream-46-3
+    expected_result:
+      - ['model1', 'Toyota', 2024]
+      - ['model2', 'Honda', 2020]
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_ref46;
+
+  # A schema may define several top-level messages. Columns must be inferred from the message
+  # named by `schema_message_name`, not from the schema's first message.
+  - type: kafka
+    name: delete
+    topic: proto-msg46
+
+  - type: kafka
+    name: create
+    topic: proto-msg46
+    settings:
+      partitions: 1
+      replication: 1
+  - type: wait
+    time: 1
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE http://localhost:8081/subjects/proto-msg46-value
+
+  - type: command
+    node: [k1]
+    shell: curl -X DELETE "http://localhost:8081/subjects/proto-msg46-value?permanent=true"
+  - type: wait
+    time: 1
+
+  # `Ignored` is deliberately declared first: without schema_message_name it would be chosen.
+  - type: command
+    node: [k1]
+    shell: |
+      curl -s \
+        -X POST \
+        "http://localhost:8081/subjects/proto-msg46-value/versions" \
+        -H "Content-Type: application/vnd.schemaregistry.v1+json" \
+        -d '{"schemaType": "PROTOBUF",
+            "schema": "syntax = \"proto3\"; package ref46; message Ignored { string ignored = 1; } message User { string model = 1; int32 make = 2; }"}'
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_msg46;
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM proto_msg46
+      SETTINGS type = 'kafka',
+      brokers = 'k1:9092',
+      topic = 'proto-msg46',
+      data_format = 'ProtobufSingle',
+      kafka_schema_registry_url = 'http://k1:8081',
+      schema_message_name = 'User';
+
+  - type: wait
+    time: 2
+
+  # The selected message's two columns are present...
+  - type: stream
+    name: external-stream-46-4
+    query: select count() as selected_columns from system.columns where table = 'proto_msg46' and name in ('model', 'make');
+    schema:
+      - name: selected_columns
+        type: uint64
+
+  # ...and the first message's field is not.
+  - type: stream
+    name: external-stream-46-5
+    query: select count() as ignored_columns from system.columns where table = 'proto_msg46' and name like 'ignored%';
+    schema:
+      - name: ignored_columns
+        type: uint64
+
+  - type: wait
+    time: 2
+
+  - type: check
+    target_name: external-stream-46-4
+    expected_result:
+      - [2]
+
+  - type: check
+    target_name: external-stream-46-5
+    expected_result:
+      - [0]
+
+  # An unknown message name must fail the DDL and list what is available.
+  - name: ext-46-unknown-message
+    type: command
+    node: [p1]
+    shell: |
+      out=$(proton client -h 127.1 -q "CREATE EXTERNAL STREAM proto_msg46_bad SETTINGS type='kafka', brokers='k1:9092', topic='proto-msg46', data_format='ProtobufSingle', kafka_schema_registry_url='http://k1:8081', schema_message_name='Typo'" 2>&1)
+      echo "$out" | grep -q "Available top-level messages" && echo "true" || echo "##unexpected result: $out##"
+
+  - type: check
+    target_name: ext-46-unknown-message
+    expected_result: ["true"]
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_msg46_bad;
+
+  - type: query
+    sql: DROP STREAM IF EXISTS proto_msg46;

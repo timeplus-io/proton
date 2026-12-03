@@ -29,7 +29,11 @@ public:
 
     CheckpointType type() const override { return CheckpointType::File; }
 
-    void materializeTo(WriteBufferFromFileBase & file_buf);
+    bool supportsIncremental() const noexcept override { return false; }
+    bool enableIncremental(CheckpointConstPtr /*prev_ckpt_*/) override { return false; }
+    bool isIncremental() const override { return false; }
+
+    void materializeTo(WriteBufferFromFileBase & wb);
 
     /// \return the actual materialized size in bytes
     size_t materializeTo(const DiskPath & ckpt_path) override;
