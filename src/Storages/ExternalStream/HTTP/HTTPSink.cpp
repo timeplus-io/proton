@@ -1,8 +1,10 @@
 #include <Storages/ExternalStream/HTTP/HTTPSink.h>
 
+#include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromIStream.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromHTTP.h>
+#include <IO/WriteBufferFromString.h>
 #include <Processors/Executors/MessageQueueFormatExecutor.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Storages/ExternalStream/HTTP/HTTPConfiguration.h>
@@ -65,9 +67,20 @@ HTTPSink::HTTPSink(
     const Block & sample_block,
     const BatchConfiguration & batch_config_,
     const ContextPtr & context_)
+    : HTTPSink(http_config_, sample_block, batch_config_, nullptr, context_)
+{
+}
+
+HTTPSink::HTTPSink(
+    const HTTPConfiguration & http_config_,
+    const Block & sample_block,
+    const BatchConfiguration & batch_config_,
+    std::shared_ptr<TokenProvider> token_provider_,
+    const ContextPtr & context_)
     : SinkToStorage(sample_block, ProcessorID::HTTPSink)
     , http_config(http_config_)
     , batch_config(batch_config_)
+    , token_provider(std::move(token_provider_))
     , uri(http_config.uri)
     , session(makeHTTPSession(
           HTTPConnectionGroupType::HTTP,
@@ -129,11 +142,61 @@ void HTTPSink::consume(Chunk chunk)
         getHeader().cloneWithColumns(chunk.detachColumns()), [this](const String & message, size_t /*rows_in_message*/) { send(message); });
 }
 
-void HTTPSink::send(const String & message) const
+void HTTPSink::send(const String & message)
 {
+    if (token_provider)
+    {
+        if (token_provider->tokenExpiringSoon())
+            token_provider->fetchToken();
+        token_provider->setToken(http_config);
+    }
+
+    try
+    {
+        doSend(message);
+    }
+    catch (const HTTPException & ex)
+    {
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED && token_provider)
+        {
+            /// Retry with refreshed token
+            token_provider->fetchToken();
+            token_provider->setToken(http_config);
+            doSend(message);
+        }
+
+        throw;
+    }
+}
+
+void HTTPSink::doSend(const String & message)
+{
+    const String * message_to_send = &message;
+
+    const auto & settings = context->getSettingsRef();
     auto headers = http_config.headers;
+
+    auto compression_method = http_config.compression_method;
+    String compressed_message;
     if (!http_config.use_chunked_transfer_encoding)
-        headers.emplace_back(Poco::Net::HTTPMessage::CONTENT_LENGTH, toString(message.size()));
+    {
+        if (compression_method != CompressionMethod::None)
+        {
+            /// Compress the message before writing HTTP body to get Content-Length
+            auto wb = wrapWriteBufferWithCompressionMethod(
+                std::make_unique<WriteBufferFromString>(compressed_message),
+                compression_method,
+                static_cast<int>(settings.output_format_compression_level),
+                static_cast<int>(settings.output_format_compression_zstd_window_log));
+            wb->write(message.data(), message.size());
+            wb->finalize();
+
+            message_to_send = &compressed_message;
+            compression_method = CompressionMethod::None;
+        }
+
+        headers.emplace_back(Poco::Net::HTTPMessage::CONTENT_LENGTH, toString(message_to_send->size()));
+    }
 
     auto http_buffer
         = std::make_unique<WriteBufferFromHTTP>(session, uri, http_config.http_method, content_type, content_encoding, headers);
@@ -141,15 +204,13 @@ void HTTPSink::send(const String & message) const
     if (http_config.format == "OpenSearch")
         http_buffer->withResponseBodyHandler(checkOpenSearchResponse);
 
-    const auto & settings = context->getSettingsRef();
-
     auto write_buffer = wrapWriteBufferWithCompressionMethod(
         std::move(http_buffer),
-        http_config.compression_method,
+        compression_method,
         static_cast<int>(settings.output_format_compression_level),
         static_cast<int>(settings.output_format_compression_zstd_window_log));
 
-    write_buffer->write(message.data(), message.size());
+    write_buffer->write(message_to_send->data(), message_to_send->size());
     write_buffer->finalize();
 }
 

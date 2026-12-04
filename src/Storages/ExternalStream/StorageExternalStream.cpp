@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/ExternalStream/Azure/Sentinel.h>
 #include <Storages/ExternalStream/ExternalStreamSettings.h>
 #include <Storages/ExternalStream/ExternalStreamTypes.h>
 #include <Storages/ExternalStream/HTTP/HTTP.h>
@@ -139,6 +140,10 @@ StoragePtr createExternalStream(
 
     if (type == ExternalStreamTypes::SPLUNK_HEC_OUTPUT)
         return std::make_unique<ExternalStream::SplunkHECOutput>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::MICROSOFT_SENTINEL)
+        return std::make_unique<ExternalStream::MicrosoftSentinel>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
 #if USE_PULSAR

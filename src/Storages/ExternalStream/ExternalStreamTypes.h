@@ -20,5 +20,6 @@ namespace ExternalStreamTypes
 {
     inline constexpr String PYTHON = "python";
     inline constexpr String SPLUNK_HEC_OUTPUT = "splunk-hec-output";
+    inline constexpr String MICROSOFT_SENTINEL = "microsoft-sentinel";
 }
 }
