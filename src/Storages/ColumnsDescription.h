@@ -166,6 +166,8 @@ public:
     /// proton: starts.
     void updateColumn(const String & column_name, const DataTypePtr & new_type);
 
+    void updateColumnDefault(const String & column_name, const ColumnDefault & new_default);
+
     void addOrUpdateSubcolumns(const String & name_in_storage, const DataTypePtr & type_in_storage, const NamesAndTypes & subcolumns_list);
 
     static NamesAndTypesList getSubcolumns(const NamesAndTypesList & name_and_type_list);
