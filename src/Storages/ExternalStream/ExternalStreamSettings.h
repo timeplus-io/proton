@@ -137,6 +137,10 @@ class ASTStorage;
     M(String, ssl_min_tls_version, "", "Minimum TLS version to accept (for example TLS1.2)", 0) \
     M(String, ssl_max_tls_version, "", "Maximum TLS version to accept (for example TLS1.3)", 0)
 
+#define SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, token_type, "", "Authentication token type. (Splunk, Bearer)", 0) \
+    M(String, token, "", "Authentication token value. For input, if not specified, external stream UUID is used as HEC token.", 0)
+
 #define ALL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, type, "", "External stream type", 0) \
     M(String, config_file, "", "External stream configuration file path", 0) \
@@ -156,6 +160,7 @@ class ASTStorage;
     ICEBERG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     HTTP_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
+    SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS)
 
 #define LIST_OF_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \

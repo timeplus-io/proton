@@ -1,6 +1,10 @@
 #include <memory>
 #include <Storages/ExternalStream/StorageExternalStream.h>
 
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <IO/Kafka/Connection.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -26,6 +30,7 @@
 #if USE_PYTHON_UDF
 #include <Storages/ExternalStream/Python/StoragePythonTable.h>
 #endif
+#include <Storages/ExternalStream/Splunk/SplunkHECOutput.h>
 #include <Storages/ExternalStream/StorageExternalStreamImpl.h>
 #include <Storages/ExternalStream/Timeplus/Timeplus.h>
 #include <Storages/IStorage_fwd.h>
@@ -131,6 +136,10 @@ StoragePtr createExternalStream(
             storage_def,
             attach,
             std::move(context));
+
+    if (type == ExternalStreamTypes::SPLUNK_HEC_OUTPUT)
+        return std::make_unique<ExternalStream::SplunkHECOutput>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
 #if USE_PULSAR
     if (type == StreamTypes::PULSAR)
@@ -337,6 +346,21 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
                 external_stream_settings.data_format.value);
 
         return inferred_columns;
+    }
+
+    if (stream_type == ExternalStreamTypes::SPLUNK_HEC_OUTPUT)
+    {
+        /// Splunk HEC default columns
+        /// https://help.splunk.com/en/splunk-enterprise/get-started/get-data-in/9.4/get-data-with-http-event-collector/format-events-for-http-event-collector
+        return ColumnsDescription{
+            {"event", std::make_shared<DataTypeString>()},
+            {"time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3))},
+            {"host", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"source", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"sourcetype", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"index", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"fields", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
+        };
     }
 
     throw Exception(
