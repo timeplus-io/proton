@@ -1,4 +1,4 @@
-#include <ClickHouse/Client.h>
+#include <ExternalProtocols/ClickHouse/Client.h>
 #include <Common/NetException.h>
 
 #include <base/sleep.h>

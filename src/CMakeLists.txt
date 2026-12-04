@@ -233,8 +233,7 @@ add_object_library(clickhouse_distributed_metadata_service DistributedMetadata)
 add_object_library(clickhouse_bootstrap Bootstrap)
 
 # lib external_stream (deps on) -> klog -> nlog -> clickhouse_common_io
-add_subdirectory(ClickHouse)
-add_object_library(clickhouse_clickhouse ClickHouse)
+add_subdirectory(ExternalProtocols)
 
 add_subdirectory(IO/Kafka)
 
@@ -251,6 +250,7 @@ if (TARGET ch_contrib::jemalloc)
 endif()
 
 target_link_libraries (dbms PUBLIC cluster)
+target_link_libraries (dbms PUBLIC external_protocols)
 target_link_libraries (dbms PRIVATE external_stream)
 target_link_libraries (dbms PRIVATE external_table)
 target_link_libraries (dbms PRIVATE checkpoint)

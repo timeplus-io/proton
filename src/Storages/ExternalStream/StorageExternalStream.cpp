@@ -238,6 +238,11 @@ StoragePtr createExternalStream(
 #endif
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unknown external stream type: {}", type);
 }
+
+void checkLicense(const ContextPtr & /* context */)
+{
+    /// OSS builds do not have a license manager, so external streams are always enabled.
+}
 }
 
 Int64 StorageExternalStream::getMetricTime(bool reset)
@@ -400,6 +405,8 @@ void StorageExternalStream::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    checkLicense(context_);
+
     getNested()->read(query_plan, column_names, storage_snapshot, query_info, context_, processed_stage, max_block_size, num_streams);
 }
 

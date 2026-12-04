@@ -1,4 +1,4 @@
-#include <ClickHouse/Sink.h>
+#include <ExternalProtocols/ClickHouse/Sink.h>
 
 #include <Interpreters/Context.h>
 #include <Parsers/ASTExpressionList.h>

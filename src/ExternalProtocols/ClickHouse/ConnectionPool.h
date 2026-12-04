@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ClickHouse/Connection.h>
+#include <ExternalProtocols/ClickHouse/Connection.h>
 #include <Core/Settings.h>
 #include <IO/ConnectionTimeouts.h>
 #include <base/defines.h>

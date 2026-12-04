@@ -1,8 +1,8 @@
 #include <Storages/ExternalTable/ClickHouse.h>
 
-#include <ClickHouse/Client.h>
-#include <ClickHouse/Sink.h>
-#include <ClickHouse/Source.h>
+#include <ExternalProtocols/ClickHouse/Client.h>
+#include <ExternalProtocols/ClickHouse/Sink.h>
+#include <ExternalProtocols/ClickHouse/Source.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>

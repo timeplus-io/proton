@@ -1,4 +1,4 @@
-#include <ClickHouse/Source.h>
+#include <ExternalProtocols/ClickHouse/Source.h>
 
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Common/quoteString.h>

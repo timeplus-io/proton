@@ -989,6 +989,17 @@ public:
 
     void setTaskScheduler(std::shared_ptr<Task::TaskScheduler> scheduler);
     std::shared_ptr<Task::TaskScheduler> getTaskScheduler() const;
+
+    /// Registry of ports used by TCP servers started from external streams, so that
+    /// two external streams cannot claim the same listening port.
+    void registerExternalTCPServerPort(UInt16 port);
+    bool deregisterExternalTCPServerPort(UInt16 port);
+    bool isExternalTCPServerPortAvailable(UInt16 port) const;
+
+    /// Protocol-aware port registry (UDP and TCP use separate OS namespaces)
+    bool isExternalServerPortAvailable(UInt16 port, bool is_udp) const;
+    void registerExternalServerPort(UInt16 port, bool is_udp);
+    bool deregisterExternalServerPort(UInt16 port, bool is_udp);
     /// proton: ends.
 
     /// Create a cache of uncompressed blocks of specified size. This can be done only once.

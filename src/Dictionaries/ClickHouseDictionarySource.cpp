@@ -6,8 +6,8 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 #include <Dictionaries/readInvalidateQuery.h>
 
-#include <ClickHouse/Client.h>
-#include <ClickHouse/Source.h>
+#include <ExternalProtocols/ClickHouse/Client.h>
+#include <ExternalProtocols/ClickHouse/Source.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Session.h>

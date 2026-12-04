@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ClickHouse/Client.h>
+#include <ExternalProtocols/ClickHouse/Client.h>
 #include <Interpreters/SquashingTransform.h>
 #include <Processors/Sinks/SinkToStorage.h>
 

@@ -1,6 +1,6 @@
-#include <ClickHouse/NativeWriter.h>
+#include <ExternalProtocols/ClickHouse/NativeWriter.h>
 
-#include <ClickHouse/ProtocolDefines.h>
+#include <ExternalProtocols/ClickHouse/ProtocolDefines.h>
 #include <Columns/ColumnSparse.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>

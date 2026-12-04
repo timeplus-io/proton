@@ -4,8 +4,8 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 #include <Dictionaries/IDictionarySource.h>
 
-#include <ClickHouse/ITypeNameProvider.h>
-#include <ClickHouse/ConnectionPool.h>
+#include <ExternalProtocols/ClickHouse/ITypeNameProvider.h>
+#include <ExternalProtocols/ClickHouse/ConnectionPool.h>
 #include <Interpreters/Context.h>
 
 namespace DB
