@@ -120,7 +120,6 @@
 #include <base/getFQDNOrHostName.h>
 #include <Common/BackgroundSchedulePool.h>
 #include <Common/ProtonCommon.h>
-
 /// proton: ends
 
 namespace fs = std::filesystem;
@@ -419,17 +418,15 @@ struct ContextSharedPart : boost::noncopyable
     UInt64 max_query_memory_usage_cached = 0; /// Cached max query memory (total_memory * ratio)
     /// proton: ends
 
-
-    mutable ContextSharedMutex task_scheduler_mutex;
-    Task::TaskSchedulerPtr task_scheduler TSA_GUARDED_BY(task_scheduler_mutex);
-
-    /// Ports of the TCP/UDP servers started by external streams, used to reject conflicting listeners.
     std::mutex external_tcp_server_ports_mutex;
     std::unordered_set<UInt16> external_tcp_server_ports TSA_GUARDED_BY(external_tcp_server_ports_mutex);
 
     /// UDP port registry is separate from TCP because UDP and TCP use different OS namespaces.
     std::mutex external_udp_server_ports_mutex;
     std::unordered_set<UInt16> external_udp_server_ports TSA_GUARDED_BY(external_udp_server_ports_mutex);
+
+    mutable ContextSharedMutex task_scheduler_mutex;
+    Task::TaskSchedulerPtr task_scheduler TSA_GUARDED_BY(task_scheduler_mutex);
     /// proton : ends
 
     ContextSharedPart()

@@ -989,9 +989,6 @@ public:
 
     void setTaskScheduler(std::shared_ptr<Task::TaskScheduler> scheduler);
     std::shared_ptr<Task::TaskScheduler> getTaskScheduler() const;
-
-    /// Registry of ports used by TCP servers started from external streams, so that
-    /// two external streams cannot claim the same listening port.
     void registerExternalTCPServerPort(UInt16 port);
     bool deregisterExternalTCPServerPort(UInt16 port);
     bool isExternalTCPServerPortAvailable(UInt16 port) const;
