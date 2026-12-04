@@ -34,6 +34,7 @@
 #endif
 #include <Storages/ExternalStream/Splunk/SplunkHEC.h>
 #include <Storages/ExternalStream/Splunk/SplunkHECOutput.h>
+#include <Storages/ExternalStream/Splunk/SplunkS2S.h>
 #include <Storages/ExternalStream/StorageExternalStreamImpl.h>
 #include <Storages/ExternalStream/Timeplus/Timeplus.h>
 #include <Storages/IStorage_fwd.h>
@@ -150,6 +151,10 @@ StoragePtr createExternalStream(
 
     if (type == ExternalStreamTypes::ELASTIC)
         return std::make_unique<ExternalStream::ElasticHTTP>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::SPLUNK_S2S)
+        return std::make_unique<ExternalStream::SplunkS2S>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
     if (type == ExternalStreamTypes::SPLUNK_HEC)
@@ -340,7 +345,7 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
     const auto & stream_type = external_stream_settings.type.value;
     /// Return empty columns for streams allowing empty columns list
     if (stream_type == StreamTypes::TIMEPLUS || stream_type == ExternalStreamTypes::ELASTIC
-        || stream_type == ExternalStreamTypes::SPLUNK_HEC)
+        || stream_type == ExternalStreamTypes::SPLUNK_HEC || stream_type == ExternalStreamTypes::SPLUNK_S2S)
         return columns;
 
     /// Try to infer columns from the format external schema
