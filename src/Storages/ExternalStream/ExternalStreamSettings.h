@@ -137,6 +137,15 @@ class ASTStorage;
     M(String, ssl_min_tls_version, "", "Minimum TLS version to accept (for example TLS1.2)", 0) \
     M(String, ssl_max_tls_version, "", "Maximum TLS version to accept (for example TLS1.3)", 0)
 
+/// Settings shared by the external stream inputs that start a TCP listener.
+#define SERVER_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(UInt64, tcp_port, 9997, "TCP listening port", 0) \
+    M(String, listen_host, "0.0.0.0", "Listen host.", 0) \
+    M(String, target_stream, "", "The target Timeplus Stream to hold the incoming data", 0) \
+    M(UInt64, max_tcp_connections, 100, "Max TCP Connection", 0) \
+    M(UInt64, send_timeout, 300, "Timeout in seconds for sending packets back to the client", 0) \
+    M(UInt64, receive_timeout, 300, "Timeout in seconds for receiving packets from the client", 0)
+
 #define SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, token_type, "", "Authentication token type. (Splunk, Bearer)", 0) \
     M(String, token, "", "Authentication token value. For input, if not specified, external stream UUID is used as HEC token.", 0)
@@ -169,6 +178,7 @@ class ASTStorage;
     ICEBERG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     HTTP_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
+    SERVER_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS)

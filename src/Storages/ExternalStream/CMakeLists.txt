@@ -13,6 +13,7 @@ add_headers_and_sources(external_stream Python)
 add_headers_and_sources(external_stream NATSJetstream)
 add_headers_and_sources(external_stream Splunk)
 add_headers_and_sources(external_stream Azure)
+add_headers_and_sources(external_stream Elastic)
 
 add_library(external_stream ${external_stream_headers} ${external_stream_sources})
 

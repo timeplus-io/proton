@@ -18,6 +18,7 @@
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ExternalStream/Azure/Sentinel.h>
+#include <Storages/ExternalStream/Elastic/ElasticHTTP.h>
 #include <Storages/ExternalStream/ExternalStreamSettings.h>
 #include <Storages/ExternalStream/ExternalStreamTypes.h>
 #include <Storages/ExternalStream/HTTP/HTTP.h>
@@ -144,6 +145,10 @@ StoragePtr createExternalStream(
 
     if (type == ExternalStreamTypes::MICROSOFT_SENTINEL)
         return std::make_unique<ExternalStream::MicrosoftSentinel>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::ELASTIC)
+        return std::make_unique<ExternalStream::ElasticHTTP>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
 #if USE_PULSAR
@@ -329,7 +334,7 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
 
     const auto & stream_type = external_stream_settings.type.value;
     /// Return empty columns for streams allowing empty columns list
-    if (stream_type == StreamTypes::TIMEPLUS)
+    if (stream_type == StreamTypes::TIMEPLUS || stream_type == ExternalStreamTypes::ELASTIC)
         return columns;
 
     /// Try to infer columns from the format external schema
