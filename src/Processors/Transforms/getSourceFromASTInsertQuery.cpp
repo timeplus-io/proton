@@ -80,13 +80,36 @@ Pipe getSourceFromASTInsertQuery(
         StoragePtr storage = DatabaseCatalog::instance().getTable(ast_insert_query->table_id, context);
         auto metadata_snapshot = storage->getInMemoryMetadataPtr();
         const auto & columns = metadata_snapshot->getColumns();
-        if (columns.hasDefaults())
+        /// proton: starts
+        /// Apply default column values from insert_default_values setting
+        if (const auto & setting_defaults = context->getSettingsRef().insert_default_values.value; !setting_defaults.empty())
+        {
+            auto updated_columns = columns;
+            for (const auto & item : setting_defaults)
+            {
+                const auto & tuple = item.safeGet<const Tuple &>();
+                auto & name = tuple.at(0).safeGet<String>();
+                auto & value = tuple.at(1).safeGet<String>();
+                if (updated_columns.has(name))
+                    updated_columns.updateColumnDefault(name, ColumnDefault{.expression = std::make_shared<ASTLiteral>(value)});
+            }
+
+            if (updated_columns.hasDefaults())
+            {
+                pipe.addSimpleTransform([&](const Block & cur_header)
+                {
+                    return std::make_shared<AddingDefaultsTransform>(cur_header, updated_columns, *source, context);
+                });
+            }
+        }
+        else if (columns.hasDefaults())
         {
             pipe.addSimpleTransform([&](const Block & cur_header)
             {
                 return std::make_shared<AddingDefaultsTransform>(cur_header, columns, *source, context);
             });
         }
+        /// proton: ends
     }
 
     return pipe;

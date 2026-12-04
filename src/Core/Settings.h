@@ -846,6 +846,8 @@ Possible values: non-negative numbers. Note that if the value is too small or to
     \
     M(Bool, get_tables_ignore_error, true, "Whether to ignore or throw exception in getTablesIterator. This is for internal usage to distinct SHOW STREAMS (not ignore) with system.tables (ignore).", 0) \
     \
+    M(Map, insert_default_values, "", "Allows you to specify default values for columns during INSERT operations. If not empty, this setting overrides the table's existing column defaults with custom values provided through the setting.", 0) \
+    \
     /** proton: ends */  \
 
 // End of COMMON_SETTINGS
