@@ -23,5 +23,6 @@ namespace ExternalStreamTypes
     inline constexpr String MICROSOFT_SENTINEL = "microsoft-sentinel";
     inline constexpr String ELASTIC = "elastic";
     inline constexpr String SPLUNK_HEC = "splunk-hec";
+    inline constexpr String SPLUNK_S2S = "splunk-s2s";
 }
 }

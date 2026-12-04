@@ -11,6 +11,7 @@
 #include <Bootstrap/Globals.h>
 #include <Cluster/MetaStore/MetaStore.h>
 #include <Storages/ExternalStream/ExternalStreamSettings.h>
+#include <Storages/ExternalStream/ExternalStreamTypes.h>
 #include <Common/parseRemoteDescription.h>
 /// proton: ends
 
@@ -135,6 +136,22 @@ void DDLDependencyVisitor::visit(const ASTStorage & storage, Data & data)
         {
             QualifiedTableName name{settings.db, settings.stream};
             data.dependencies.emplace(std::move(name));
+        }
+
+        /// Push-input external streams write into a target stream, so it must be loaded first.
+        if ((settings.type.value == ExternalStreamTypes::SPLUNK_S2S || settings.type.value == ExternalStreamTypes::SPLUNK_HEC)
+            && !settings.target_stream.value.empty())
+        {
+            if (auto target = QualifiedTableName::tryParseFromString(settings.target_stream.value))
+            {
+                if (target->database.empty())
+                    target->database = data.default_database;
+                data.dependencies.emplace(std::move(*target));
+            }
+            else
+            {
+                data.dependencies.emplace(QualifiedTableName{data.default_database, settings.target_stream.value});
+            }
         }
 
         return;
