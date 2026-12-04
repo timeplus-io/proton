@@ -9,6 +9,7 @@
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/ExternalStream/BatchConfiguration.h>
 #include <Storages/ExternalStream/HTTP/HTTPConfiguration.h>
+#include <Storages/ExternalStream/HTTP/TokenProvider.h>
 #include <Storages/PartitionedSink.h>
 
 namespace DB
@@ -28,6 +29,13 @@ public:
         const BatchConfiguration & batch_config_,
         const ContextPtr & context_);
 
+    HTTPSink(
+        const HTTPConfiguration & http_config_,
+        const Block & sample_block,
+        const BatchConfiguration & batch_config_,
+        std::shared_ptr<TokenProvider> token_provider_,
+        const ContextPtr & context_);
+
     ~HTTPSink() override;
 
     std::string getName() const override { return "HTTPSink"; }
@@ -37,12 +45,15 @@ public:
     void doCheckpoint(CheckpointContextPtr context) override;
 
 private:
-    void send(const String & message) const;
+    void send(const String & message);
+    void doSend(const String & message);
 
     void flush();
 
     HTTPConfiguration http_config;
     BatchConfiguration batch_config;
+
+    std::shared_ptr<TokenProvider> token_provider;
 
     Poco::URI uri;
     String content_type;

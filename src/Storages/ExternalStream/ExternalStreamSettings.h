@@ -100,7 +100,7 @@ class ASTStorage;
 
 #define NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, subject, "", "NATS JetStream subject filter for subscribing. Supports wildcards: orders.> or orders.*", 0) \
-    M(String, stream_name, "", "JetStream stream name. The stream must already exist on the NATS server.", 0) \
+    /* `stream_name` is shared with the Microsoft Sentinel settings, which define it once. */ \
     M(String, consumer_name, "", "Durable consumer name. If empty, auto-generated from the query ID.", 0) \
     M(Bool, durable, true, "Create a durable consumer. Durable consumers persist across restarts.", 0) \
     M(String, ack_policy, "explicit", "Ack policy: none (fire-and-forget), all (ack all up to latest), explicit (per-message ack for at-least-once)", 0) \
@@ -141,6 +141,15 @@ class ASTStorage;
     M(String, token_type, "", "Authentication token type. (Splunk, Bearer)", 0) \
     M(String, token, "", "Authentication token value. For input, if not specified, external stream UUID is used as HEC token.", 0)
 
+#define MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, data_collection_endpoint, "", "Data collection endpoint (DCE) url", 0) \
+    M(String, data_collection_rule_id, "", "Immutable ID for the Data Collection Rule (DCR)", 0) \
+    M(String, stream_name, "", "The name of the stream (Sentinel table) in which to store the events", 0) \
+    M(String, login_url, "", "URL for OAuth", 0) \
+    M(String, oauth_secret, "", "Secret parameter value for OAuth", 0) \
+    M(String, client_id, "", "Client ID for the Azure application", 0) \
+    M(String, scope, "https://monitor.azure.com/.default", "Scope to pass in the OAuth request", 0)
+
 #define ALL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, type, "", "External stream type", 0) \
     M(String, config_file, "", "External stream configuration file path", 0) \
@@ -161,6 +170,7 @@ class ASTStorage;
     HTTP_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
     SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS)
 
 #define LIST_OF_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
