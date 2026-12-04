@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ClickHouse/Client.h>
+#include <ExternalProtocols/ClickHouse/Client.h>
 #include <Processors/ISource.h>
 
 namespace DB

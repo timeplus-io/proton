@@ -1,6 +1,6 @@
-#include <ClickHouse/NativeReader.h>
+#include <ExternalProtocols/ClickHouse/NativeReader.h>
 
-#include <ClickHouse/ProtocolDefines.h>
+#include <ExternalProtocols/ClickHouse/ProtocolDefines.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>

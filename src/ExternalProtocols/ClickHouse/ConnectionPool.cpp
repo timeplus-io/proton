@@ -1,4 +1,4 @@
-#include <ClickHouse/ConnectionPool.h>
+#include <ExternalProtocols/ClickHouse/ConnectionPool.h>
 
 #include <boost/functional/hash.hpp>
 

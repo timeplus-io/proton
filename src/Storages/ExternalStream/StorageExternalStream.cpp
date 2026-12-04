@@ -1,6 +1,10 @@
 #include <memory>
 #include <Storages/ExternalStream/StorageExternalStream.h>
 
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <IO/Kafka/Connection.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -13,6 +17,8 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/ExternalStream/Azure/Sentinel.h>
+#include <Storages/ExternalStream/Elastic/ElasticHTTP.h>
 #include <Storages/ExternalStream/ExternalStreamSettings.h>
 #include <Storages/ExternalStream/ExternalStreamTypes.h>
 #include <Storages/ExternalStream/HTTP/HTTP.h>
@@ -26,6 +32,8 @@
 #if USE_PYTHON_UDF
 #include <Storages/ExternalStream/Python/StoragePythonTable.h>
 #endif
+#include <Storages/ExternalStream/Splunk/SplunkHEC.h>
+#include <Storages/ExternalStream/Splunk/SplunkHECOutput.h>
 #include <Storages/ExternalStream/StorageExternalStreamImpl.h>
 #include <Storages/ExternalStream/Timeplus/Timeplus.h>
 #include <Storages/IStorage_fwd.h>
@@ -131,6 +139,22 @@ StoragePtr createExternalStream(
             storage_def,
             attach,
             std::move(context));
+
+    if (type == ExternalStreamTypes::SPLUNK_HEC_OUTPUT)
+        return std::make_unique<ExternalStream::SplunkHECOutput>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::MICROSOFT_SENTINEL)
+        return std::make_unique<ExternalStream::MicrosoftSentinel>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::ELASTIC)
+        return std::make_unique<ExternalStream::ElasticHTTP>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::SPLUNK_HEC)
+        return std::make_unique<ExternalStream::SplunkHEC>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
 #if USE_PULSAR
     if (type == StreamTypes::PULSAR)
@@ -238,6 +262,11 @@ StoragePtr createExternalStream(
 #endif
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unknown external stream type: {}", type);
 }
+
+void checkLicense(const ContextPtr & /* context */)
+{
+    /// OSS builds do not have a license manager, so external streams are always enabled.
+}
 }
 
 Int64 StorageExternalStream::getMetricTime(bool reset)
@@ -310,7 +339,8 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
 
     const auto & stream_type = external_stream_settings.type.value;
     /// Return empty columns for streams allowing empty columns list
-    if (stream_type == StreamTypes::TIMEPLUS)
+    if (stream_type == StreamTypes::TIMEPLUS || stream_type == ExternalStreamTypes::ELASTIC
+        || stream_type == ExternalStreamTypes::SPLUNK_HEC)
         return columns;
 
     /// Try to infer columns from the format external schema
@@ -332,6 +362,21 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
                 external_stream_settings.data_format.value);
 
         return inferred_columns;
+    }
+
+    if (stream_type == ExternalStreamTypes::SPLUNK_HEC_OUTPUT)
+    {
+        /// Splunk HEC default columns
+        /// https://help.splunk.com/en/splunk-enterprise/get-started/get-data-in/9.4/get-data-with-http-event-collector/format-events-for-http-event-collector
+        return ColumnsDescription{
+            {"event", std::make_shared<DataTypeString>()},
+            {"time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3))},
+            {"host", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"source", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"sourcetype", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"index", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"fields", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
+        };
     }
 
     throw Exception(
@@ -400,6 +445,8 @@ void StorageExternalStream::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    checkLicense(context_);
+
     getNested()->read(query_plan, column_names, storage_snapshot, query_info, context_, processed_stage, max_block_size, num_streams);
 }
 

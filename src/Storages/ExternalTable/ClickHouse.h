@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ClickHouse/Client.h>
+#include <ExternalProtocols/ClickHouse/Client.h>
 #include <Client/ConnectionParameters.h>
 #include <Storages/ExternalTable/ExternalTableSettings.h>
 #include <Storages/ExternalTable/StorageExternalTable.h>

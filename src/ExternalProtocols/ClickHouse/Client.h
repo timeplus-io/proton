@@ -1,7 +1,7 @@
 #pragma once
 
-#include <ClickHouse/ConnectionPool.h>
-#include <ClickHouse/ITypeNameProvider.h>
+#include <ExternalProtocols/ClickHouse/ConnectionPool.h>
+#include <ExternalProtocols/ClickHouse/ITypeNameProvider.h>
 
 namespace DB
 {

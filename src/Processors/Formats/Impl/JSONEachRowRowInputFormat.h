@@ -95,6 +95,10 @@ protected:
     bool data_in_square_brackets = false;
 
     bool allow_new_rows = true;
+
+    /// proton: starts
+    friend class SplunkJSONEventRowInputFormat;
+    /// proton: ends
 };
 
 class JSONEachRowSchemaReader : public IRowWithNamesSchemaReader

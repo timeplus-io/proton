@@ -10,7 +10,7 @@
 namespace DB
 {
 
-class GRPCServer;
+class IGRPCServer;
 class TCPServer;
 
 /// Provides an unified interface to access a protocol implementing server
@@ -24,7 +24,7 @@ public:
     ProtocolServerAdapter(const std::string & listen_host_, const char * port_name_, const std::string & description_, std::unique_ptr<TCPServer> tcp_server_);
 
 #if USE_GRPC
-    ProtocolServerAdapter(const std::string & listen_host_, const char * port_name_, const std::string & description_, std::unique_ptr<GRPCServer> grpc_server_);
+    ProtocolServerAdapter(const std::string & listen_host_, const char * port_name_, const std::string & description_, std::unique_ptr<IGRPCServer> grpc_server_);
 #endif
 
     /// Starts the server. A new thread will be created that waits for and accepts incoming connections.

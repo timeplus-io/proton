@@ -915,6 +915,15 @@ void ColumnsDescription::updateColumn(const String & column_name, const DataType
     columns.get<1>().modify(it, [new_type](auto & column) { column.type = new_type; });
 }
 
+void ColumnsDescription::updateColumnDefault(const String & column_name, const ColumnDefault & new_default)
+{
+    auto it = columns.get<1>().find(column_name);
+    if (it == columns.get<1>().end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find column {} in ColumnsDescription", column_name);
+
+    columns.get<1>().modify(it, [new_default](auto & column) { column.default_desc = new_default; });
+}
+
 void ColumnsDescription::addOrUpdateSubcolumns(
     const String & name_in_storage, const DataTypePtr & type_in_storage, const NamesAndTypes & subcolumns_list)
 {

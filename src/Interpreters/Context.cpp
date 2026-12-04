@@ -1,6 +1,7 @@
 #include <map>
 #include <optional>
 #include <memory>
+#include <unordered_set>
 #include <base/defines.h>
 #include <Poco/Base64Encoder.h>
 #include <Poco/Base64Decoder.h>
@@ -119,7 +120,6 @@
 #include <base/getFQDNOrHostName.h>
 #include <Common/BackgroundSchedulePool.h>
 #include <Common/ProtonCommon.h>
-
 /// proton: ends
 
 namespace fs = std::filesystem;
@@ -193,6 +193,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int UNKNOWN_DISK;
+    extern const int NETWORK_ERROR;
+    extern const int TCP_PORT_IS_NOT_AVAILABLE;
     extern const int UNKNOWN_READ_METHOD;
     /// proton: starts
     extern const int UNKNOWN_USER;
@@ -416,6 +418,12 @@ struct ContextSharedPart : boost::noncopyable
     UInt64 max_query_memory_usage_cached = 0; /// Cached max query memory (total_memory * ratio)
     /// proton: ends
 
+    std::mutex external_tcp_server_ports_mutex;
+    std::unordered_set<UInt16> external_tcp_server_ports TSA_GUARDED_BY(external_tcp_server_ports_mutex);
+
+    /// UDP port registry is separate from TCP because UDP and TCP use different OS namespaces.
+    std::mutex external_udp_server_ports_mutex;
+    std::unordered_set<UInt16> external_udp_server_ports TSA_GUARDED_BY(external_udp_server_ports_mutex);
 
     mutable ContextSharedMutex task_scheduler_mutex;
     Task::TaskSchedulerPtr task_scheduler TSA_GUARDED_BY(task_scheduler_mutex);
@@ -2857,6 +2865,73 @@ std::shared_ptr<Task::TaskScheduler> Context::getTaskScheduler() const
 {
     std::lock_guard lock(shared->task_scheduler_mutex);
     return shared->task_scheduler;
+}
+
+void Context::registerExternalTCPServerPort(UInt16 port)
+{
+    std::lock_guard lock(shared->external_tcp_server_ports_mutex);
+    auto [_, inserted] = shared->external_tcp_server_ports.emplace(port);
+    if (!inserted)
+        throw Exception(ErrorCodes::TCP_PORT_IS_NOT_AVAILABLE, "TCP port={} is already occupied", port);
+}
+
+bool Context::deregisterExternalTCPServerPort(UInt16 port)
+{
+    std::lock_guard lock(shared->external_tcp_server_ports_mutex);
+    return shared->external_tcp_server_ports.erase(port) > 0;
+}
+
+bool Context::isExternalTCPServerPortAvailable(UInt16 port) const
+{
+    std::lock_guard lock(shared->external_tcp_server_ports_mutex);
+    return !shared->external_tcp_server_ports.contains(port);
+}
+
+/// Protocol-aware port registry methods (UDP and TCP use separate OS namespaces)
+bool Context::isExternalServerPortAvailable(UInt16 port, bool is_udp) const
+{
+    if (is_udp)
+    {
+        std::lock_guard lock(shared->external_udp_server_ports_mutex);
+        return !shared->external_udp_server_ports.contains(port);
+    }
+    else
+    {
+        std::lock_guard lock(shared->external_tcp_server_ports_mutex);
+        return !shared->external_tcp_server_ports.contains(port);
+    }
+}
+
+void Context::registerExternalServerPort(UInt16 port, bool is_udp)
+{
+    if (is_udp)
+    {
+        std::lock_guard lock(shared->external_udp_server_ports_mutex);
+        auto [_, inserted] = shared->external_udp_server_ports.emplace(port);
+        if (!inserted)
+            throw Exception(ErrorCodes::NETWORK_ERROR, "UDP port={} is already occupied", port);
+    }
+    else
+    {
+        std::lock_guard lock(shared->external_tcp_server_ports_mutex);
+        auto [_, inserted] = shared->external_tcp_server_ports.emplace(port);
+        if (!inserted)
+            throw Exception(ErrorCodes::TCP_PORT_IS_NOT_AVAILABLE, "TCP port={} is already occupied", port);
+    }
+}
+
+bool Context::deregisterExternalServerPort(UInt16 port, bool is_udp)
+{
+    if (is_udp)
+    {
+        std::lock_guard lock(shared->external_udp_server_ports_mutex);
+        return shared->external_udp_server_ports.erase(port) > 0;
+    }
+    else
+    {
+        std::lock_guard lock(shared->external_tcp_server_ports_mutex);
+        return shared->external_tcp_server_ports.erase(port) > 0;
+    }
 }
 /// proton: ends.
 

@@ -1,7 +1,7 @@
-#include <ClickHouse/Connection.h>
+#include <ExternalProtocols/ClickHouse/Connection.h>
 
-#include <ClickHouse/NativeReader.h>
-#include <ClickHouse/NativeWriter.h>
+#include <ExternalProtocols/ClickHouse/NativeReader.h>
+#include <ExternalProtocols/ClickHouse/NativeWriter.h>
 #include <Client/ConnectionParameters.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
