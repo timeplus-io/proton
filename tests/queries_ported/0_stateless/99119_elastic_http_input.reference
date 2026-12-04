@@ -1,0 +1,78 @@
+Setup: create target stream and Elastic HTTP external stream
+Health checks
+1
+Ok.
+"object"
+Positive: bulk with explicit _index and _id
+{
+  "errors": false,
+  "items_length": 2
+}
+Positive: bulk with index in path
+{
+  "errors": false,
+  "items_length": 2
+}
+Positive: gzip-compressed bulk
+{
+  "errors": false,
+  "items_length": 2
+}
+Negative: wrong HTTP method (GET)
+{
+  "errors": true,
+  "items": []
+}
+Negative: unsupported update/delete
+{
+  "errors": true,
+  "items": [
+    {
+      "update": {
+        "status": 500,
+        "error": {
+          "type": "illegal_argument_exception",
+          "reason": "Unsupported bulk action 'update'"
+        }
+      }
+    },
+    {
+      "delete": {
+        "status": 500,
+        "error": {
+          "type": "illegal_argument_exception",
+          "reason": "Unsupported bulk action 'delete'"
+        }
+      }
+    }
+  ]
+}
+Negative: malformed JSON action line
+{
+  "errors": true,
+  "has_error_message": true
+}
+Negative: missing source line
+{
+  "errors": true,
+  "items": [
+    {
+      "index": {
+        "status": 500,
+        "error": {
+          "type": "illegal_argument_exception",
+          "reason": "Missing source line for bulk action: {\"index\": {\"_index\": \"web\", \"_id\": \"x\"}}"
+        }
+      }
+    }
+  ]
+}
+Verify ingested rows
+_index	_id	_raw
+logs	3	{"field":"x"}
+logs	4	{"field":"y"}
+web	1	{"field1":"value1","field2":"value2"}
+web	1	{"field1":"value1","field2":"value2"}
+web	2	{"field1":"value3","field2":"value4"}
+web	2	{"field1":"value3","field2":"value4"}
+Teardown
