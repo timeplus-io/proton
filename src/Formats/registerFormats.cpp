@@ -142,6 +142,7 @@ void registerFileExtensions(FormatFactory & factory);
 
 /// proton: starts
 void registerOutputFormatOpenSearch(FormatFactory & factory);
+void registerOutputFormatSplunkJSONEvent(FormatFactory & factory);
 /// proton: ends
 
 void registerFormats()
@@ -275,6 +276,7 @@ void registerFormats()
     /// proton: starts
     ///registerMySQLSchemaReader(factory);
     registerOutputFormatOpenSearch(factory);
+    registerOutputFormatSplunkJSONEvent(factory);
     /// proton: ends
 }
 

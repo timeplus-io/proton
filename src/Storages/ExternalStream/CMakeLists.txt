@@ -11,6 +11,7 @@ add_headers_and_sources(external_stream Iceberg)
 add_headers_and_sources(external_stream HTTP)
 add_headers_and_sources(external_stream Python)
 add_headers_and_sources(external_stream NATSJetstream)
+add_headers_and_sources(external_stream Splunk)
 
 add_library(external_stream ${external_stream_headers} ${external_stream_sources})
 
