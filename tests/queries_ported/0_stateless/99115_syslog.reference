@@ -1,0 +1,2 @@
+sys_in
+CREATE INPUT test_99115.sys_in\n(\n  `_raw` string,\n  `_time` datetime64(3),\n  `host` string,\n  `facility` uint8,\n  `facilityName` string,\n  `severity` uint8,\n  `severityName` string,\n  `appname` string,\n  `procid` string,\n  `msgid` string,\n  `message` string,\n  `structuredData` map(string, string),\n  `__syslogFail` bool,\n  `__srcIpPort` string,\n  `_tp_time` datetime64(3),\n  `_tp_sn` int64\n)\nSETTINGS type = \'syslog\', target_stream = \'test_99115.syslog_data\', udp_port = 10514, tcp_port = 10514, listen_host = \'0.0.0.0\', default_timezone = \'UTC\'

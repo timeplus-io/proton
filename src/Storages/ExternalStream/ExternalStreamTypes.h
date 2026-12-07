@@ -24,5 +24,9 @@ namespace ExternalStreamTypes
     inline constexpr String ELASTIC = "elastic";
     inline constexpr String SPLUNK_HEC = "splunk-hec";
     inline constexpr String SPLUNK_S2S = "splunk-s2s";
+    inline constexpr String SYSLOG = "syslog";
+    inline constexpr String NETFLOW = "netflow";
+    inline constexpr String OTEL = "otel";
+    inline constexpr String DATADOG = "datadog";
 }
 }

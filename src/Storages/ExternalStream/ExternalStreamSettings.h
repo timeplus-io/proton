@@ -169,6 +169,56 @@ class ASTStorage;
     M(String, token_type, "", "Authentication token type. (Splunk, Bearer)", 0) \
     M(String, token, "", "Authentication token value. For input, if not specified, external stream UUID is used as HEC token.", 0)
 
+/// Syslog external stream settings for receiving syslog messages over UDP/TCP
+/// Supports RFC 3164 (BSD syslog) and RFC 5424 (modern syslog) message formats
+#define SYSLOG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(UInt64, udp_port, 0, "UDP listening port for syslog (0 = disabled)", 0) \
+    M(String, default_timezone, "Local", "Default timezone for timestamps without timezone info", 0) \
+    M(Bool, single_msg_per_udp, false, "Treat each UDP packet as a single complete message (off = split newline-delimited events)", 0) \
+    M(Bool, allow_nonstandard_appname, false, "Allow non-standard app names (hyphens) in RFC3164 TAG", 0) \
+    M(String, fields_to_keep, "", "Comma-separated list of fields to keep (empty = all)", 0) \
+    M(String, fields_to_drop, "", "Comma-separated list of fields to drop", 0) \
+    M(UInt64, stats_interval_ms, 60000, "Interval in milliseconds for periodic syslog stats logging (0 = disabled)", 0) \
+    M(UInt64, max_connections_per_ip, 100, "Maximum TCP connections from a single IP address (0 = unlimited)", 0) \
+    M(UInt64, tcp_max_lifespan, 0, "Maximum TCP connection lifespan in seconds regardless of activity (0 = disabled)", 0) \
+    M(UInt64, udp_buffer_size, 4194304, "UDP SO_RCVBUF size in bytes (4MB default, requires OS net.core.rmem_max tuning)", 0) \
+    M(UInt64, buffer_size_limit, 1000, "Max events to buffer when downstream is blocking", 0) \
+    M(UInt64, max_buffer_retries, 3, "Max retry attempts per buffered message before drop", 0) \
+    M(UInt64, buffer_backoff_ms, 10, "Initial backoff in milliseconds when downstream is blocked", 0) \
+    M(UInt64, buffer_backoff_max_ms, 1000, "Max backoff in milliseconds when downstream is blocked", 0) \
+    M(UInt64, max_message_size, 16384, "Maximum syslog message size in bytes", 0) \
+    M(UInt64, max_batch_pending, 10000, "Maximum pending messages in batch buffer before dropping (memory protection)", 0) \
+    M(String, ip_allowlist_regex, ".*", "Regex pattern for allowed source IP addresses", 0) \
+    M(String, ip_denylist_regex, "", "Regex pattern for denied source IP addresses", 0)
+
+/// OpenTelemetry also uses:
+/// - tcp_port
+/// - listen_host
+/// - ssl_cert_file
+/// - ssl_key_file
+/// - ssl_require_client_auth
+/// - ssl_ca_cert_file
+#define OPEN_TELEMETRY_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, protocol, "grpc", "Transport protocol for telemetry data ingestion. Valid values: 'grpc' or 'http'", 0) \
+    M(String, logs_target_stream, "", "The target Timeplus Stream to hold the incoming Otel logs", 0) \
+    M(String, metrics_gauge_target_stream, "", "The target Timeplus Stream to hold the incoming Otel gauge metrics", 0) \
+    M(String, metrics_sum_target_stream, "", "The target Timeplus Stream to hold the incoming Otel sum metrics", 0) \
+    M(String, metrics_histogram_target_stream, "", "The target Timeplus Stream to hold the incoming Otel histogram metrics", 0) \
+    M(String, metrics_exponential_histogram_target_stream, "", "Target stream for Otel exponential histogram metrics", 0) \
+    M(String, metrics_summary_target_stream, "", "The target Timeplus Stream to hold the incoming Otel summary metrics", 0) \
+    M(String, traces_target_stream, "", "The target Timeplus Stream to hold the incoming Otel traces", 0)
+
+#define NETFLOW_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(Bool, enable_v5, true, "Enable NetFlow v5 support", 0) \
+    M(Bool, enable_v9, true, "Enable NetFlow v9 support", 0) \
+    M(Bool, enable_ipfix, true, "Enable IPFIX (v10) support", 0) \
+    M(UInt64, template_cache_minutes, 30, "Template cache duration in minutes for v9/IPFIX", 0) \
+    M(Bool, emit_raw, false, "Include raw packet bytes in __netflowRaw field for passthrough", 0)
+
+#define DATADOG_AGENT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, metrics_target_stream, "", "The target stream name of Timeplus Stream to hold the incoming metric data of Datadog agent", 0) \
+    M(String, processes_target_stream, "", "The target stream name of Timeplus Stream to hold the incoming process metric data of Datadog agent", 0)
+
 #define MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, data_collection_endpoint, "", "Data collection endpoint (DCE) url", 0) \
     M(String, data_collection_rule_id, "", "Immutable ID for the Data Collection Rule (DCR)", 0) \
@@ -200,7 +250,11 @@ class ASTStorage;
     SERVER_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SPLUNK_S2S_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    SYSLOG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    OPEN_TELEMETRY_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    DATADOG_AGENT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    NETFLOW_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS)
 
 #define LIST_OF_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \

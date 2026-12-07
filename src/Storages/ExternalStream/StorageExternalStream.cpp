@@ -18,6 +18,9 @@
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ExternalStream/Azure/Sentinel.h>
+#if USE_GRPC
+#include <Storages/ExternalStream/Datadog/DatadogAgent.h>
+#endif
 #include <Storages/ExternalStream/Elastic/ElasticHTTP.h>
 #include <Storages/ExternalStream/ExternalStreamSettings.h>
 #include <Storages/ExternalStream/ExternalStreamTypes.h>
@@ -25,6 +28,10 @@
 #include <Storages/ExternalStream/Iceberg/Iceberg.h>
 #include <Storages/ExternalStream/Kafka/Kafka.h>
 #include <Storages/ExternalStream/Log/FileLog.h>
+#include <Storages/ExternalStream/Netflow/Netflow.h>
+#if USE_GRPC
+#include <Storages/ExternalStream/OpenTelemetry/OpenTelemetry.h>
+#endif
 #include <Storages/ExternalStream/Pulsar/Pulsar.h>
 #if USE_NATSIO
 #include <Storages/ExternalStream/NATSJetstream/NATSJetstream.h>
@@ -36,6 +43,7 @@
 #include <Storages/ExternalStream/Splunk/SplunkHECOutput.h>
 #include <Storages/ExternalStream/Splunk/SplunkS2S.h>
 #include <Storages/ExternalStream/StorageExternalStreamImpl.h>
+#include <Storages/ExternalStream/Syslog/Syslog.h>
 #include <Storages/ExternalStream/Timeplus/Timeplus.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -160,6 +168,34 @@ StoragePtr createExternalStream(
     if (type == ExternalStreamTypes::SPLUNK_HEC)
         return std::make_unique<ExternalStream::SplunkHEC>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::DATADOG)
+    {
+#if USE_GRPC
+        return std::make_unique<ExternalStream::DatadogAgent>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Datadog external stream is disabled, rebuild with USE_GRPC");
+#endif
+    }
+
+    if (type == ExternalStreamTypes::SYSLOG)
+        return std::make_unique<ExternalStream::Syslog>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::NETFLOW)
+        return std::make_unique<ExternalStream::Netflow>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::OTEL)
+    {
+#if USE_GRPC
+        return std::make_unique<ExternalStream::OpenTelemetry>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "OpenTelemetry external stream is disabled, rebuild with USE_GRPC");
+#endif
+    }
 
 #if USE_PULSAR
     if (type == StreamTypes::PULSAR)
@@ -345,7 +381,9 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
     const auto & stream_type = external_stream_settings.type.value;
     /// Return empty columns for streams allowing empty columns list
     if (stream_type == StreamTypes::TIMEPLUS || stream_type == ExternalStreamTypes::ELASTIC
-        || stream_type == ExternalStreamTypes::SPLUNK_HEC || stream_type == ExternalStreamTypes::SPLUNK_S2S)
+        || stream_type == ExternalStreamTypes::SPLUNK_HEC || stream_type == ExternalStreamTypes::SPLUNK_S2S
+        || stream_type == ExternalStreamTypes::SYSLOG || stream_type == ExternalStreamTypes::NETFLOW
+        || stream_type == ExternalStreamTypes::OTEL || stream_type == ExternalStreamTypes::DATADOG)
         return columns;
 
     /// Try to infer columns from the format external schema

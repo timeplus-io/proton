@@ -194,6 +194,9 @@ add_object_library(clickhouse_processors_transforms Processors/Transforms)
 
 # proton: starts
 add_object_library(clickhouse_server_rest_handlers Server/RestRouterHandlers)
+if (TARGET ch_contrib::grpc)
+    add_object_library(clickhouse_server_rest_handlers Server/Datadog)
+endif()
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
 add_object_library(clickhouse_interpreters_aggregator_streaming Interpreters/Streaming/Aggregator)
 add_object_library(clickhouse_interpreters_aggregator_streaming Interpreters/Streaming/Aggregator/HybridAggregator)
@@ -465,6 +468,10 @@ if (TARGET clickhouse_grpc_protos)
 endif()
 
 # proton: starts
+if (TARGET dda_grpc_protos)
+    dbms_target_link_libraries (PUBLIC dda_grpc_protos)
+endif()
+
 if (TARGET ch_contrib::aws_sdk)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::aws_sdk)
 endif()

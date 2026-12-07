@@ -14,6 +14,15 @@ add_headers_and_sources(external_stream NATSJetstream)
 add_headers_and_sources(external_stream Splunk)
 add_headers_and_sources(external_stream Azure)
 add_headers_and_sources(external_stream Elastic)
+add_headers_and_sources(external_stream Syslog)
+add_headers_and_sources(external_stream Netflow)
+# The Datadog and OpenTelemetry external streams depend on protobuf/gRPC libraries
+# generated only when gRPC is enabled. Skip their sources entirely when gRPC is off
+# so libexternal_stream.a does not reference unresolved generated-protobuf symbols.
+if (TARGET ch_contrib::grpc)
+    add_headers_and_sources(external_stream Datadog)
+    add_headers_and_sources(external_stream OpenTelemetry)
+endif()
 
 add_library(external_stream ${external_stream_headers} ${external_stream_sources})
 
@@ -40,6 +49,10 @@ if (TARGET ch_contrib::nats_io)
 endif()
 
 target_link_libraries(external_stream PRIVATE ch_contrib::uv)
+
+if (TARGET ch_contrib::grpc)
+    target_link_libraries(external_stream PRIVATE opentelemetry)
+endif()
 
 if (ENABLE_TESTS)
     add_subdirectory(tests)
