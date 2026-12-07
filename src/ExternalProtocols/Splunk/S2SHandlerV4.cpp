@@ -4,13 +4,12 @@
 #include <ExternalProtocols/Splunk/opCodes.h>
 #include <ExternalProtocols/Splunk/readOldPData.h>
 
+#include <IO/ReadHelpers.h>
 #include <IO/ZlibInflatingReadBuffer.h>
 #include <base/ClockUtils.h>
 #include <Common/logger_useful.h>
 
 #include <Poco/NumberParser.h>
-
-#include <cstring>
 
 namespace DB
 {
@@ -119,7 +118,7 @@ void S2SHandlerV4::handshake()
 /// Header layout: 400 bytes [128 byte signature] [256 bytes hostname] [16 bytes tcp port]
 void S2SHandlerV4::readForwarderHeader(ReadBuffer & in)
 {
-    char sig[256] = {'\0'};
+    char sig[257] = {'\0'};
     in.readStrict(sig, 128);
     if (std::memcmp(sig, SPLK_HEAD_SIG, std::strlen(SPLK_HEAD_SIG)) != 0)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Invalid Splunk header signature={}", sig);
@@ -133,7 +132,8 @@ void S2SHandlerV4::readForwarderHeader(ReadBuffer & in)
 
     std::memset(sig, 0, sizeof(sig));
     in.readStrict(sig, 16);
-    forwarder.port = static_cast<uint16_t>(std::stoul(sig));
+    if (!tryParse(forwarder.port, sig))
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Invalid Splunk forwarder port field={}", sig);
 }
 
 void S2SHandlerV4::readForwarderCapabilities(ReadBuffer & in)
@@ -166,13 +166,12 @@ void S2SHandlerV4::readForwarderInfo(ReadBuffer & in)
 
     forwarder.info = event->getForwarderInfo();
 
-    auto s2s_token = event->getS2SToken();
-    if (s2s_token)
+    const auto need_token = !config->tokens.empty();
+    if (need_token)
     {
-        if (!config->tokens.empty() && !config->tokens.contains(s2s_token.value()))
+        const auto s2s_token = event->getS2SToken();
+        if (!s2s_token || !config->tokens.contains(s2s_token.value()))
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid S2S token, forwarder hostname={}", forwarder.name);
-
-        token.swap(s2s_token.value());
     }
 
     LOG_INFO(logger, "Handshake done with forwarder: {}", forwarder.string());
@@ -199,7 +198,8 @@ void S2SHandlerV4::handleCompressed()
     chassert(!decompressed_in);
 
     /// Switch to zlib stream afterwards
-    decompressed_in = std::make_shared<ZlibInflatingReadBuffer>(DB::wrapReadBufferPointer(raw_in), CompressionMethod::Zlib);
+    if (!decompressed_in)
+        decompressed_in = std::make_shared<ZlibInflatingReadBuffer>(DB::wrapReadBufferPointer(raw_in), CompressionMethod::Zlib);
 
     handle();
 }
@@ -257,7 +257,7 @@ void S2SHandlerV4::handleChannelExpirations()
                     auto channel_event = std::make_shared<Event>();
                     channel_event->meta_fields.is_broken = true;
                     channel_event->meta_fields.channel = channel_id;
-                    auto added = unbroken_events_q->add(std::move(channel_event), 10'000);
+                    auto added = unbroken_events_q->add(channel_event, 10'000);
                     if (!added)
                         LOG_ERROR(logger, "Failed to propagate channel remove event, channel_id={}", channel_id);
                 }

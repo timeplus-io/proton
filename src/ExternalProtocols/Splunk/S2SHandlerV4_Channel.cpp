@@ -20,7 +20,7 @@ namespace SPLK
 
 void S2SHandlerV4::registerChannel(ReadBuffer & in)
 {
-    if (channels.size() > config->max_channels)
+    if (channels.size() >= config->max_channels)
         throw Exception(
             ErrorCodes::TOO_MANY_CHANNELS, "Too many outstanding channels={} from forwarder {}", channels.size(), forwarder.string());
 
@@ -104,7 +104,7 @@ void S2SHandlerV4::abandonChannel(ReadBuffer & in)
 
 void S2SHandlerV4::cloneChannel(ReadBuffer & in)
 {
-    if (channels.size() > config->max_channels)
+    if (channels.size() >= config->max_channels)
         throw Exception(
             ErrorCodes::TOO_MANY_CHANNELS, "Too many outstanding channels={} from forwarder {}", channels.size(), forwarder.string());
 

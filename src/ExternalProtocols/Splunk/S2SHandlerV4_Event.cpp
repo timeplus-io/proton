@@ -111,9 +111,11 @@ EventPtr S2SHandlerV4::readEvent(ReadBuffer & in) const
             case 0:
             {
                 field_name_length = readLEB128(in);
+                checkFieldNameSize(field_name_length, forwarder);
 
+                ensureEnoughAvailableData(field_name_length, in, forwarder, true);
                 auto field_type_mask = field_name_length > 4 ? readBinaryBigEndianUInt32(in.position()) : 0;
-                auto field_type_masked = readBinaryBigEndianUInt32(in.position() + field_name_length - 4);
+                auto field_type_masked = readBinaryBigEndianUInt32(in.position() + (field_name_length > 4 ? field_name_length - 4 : 0));
 
                 auto field_name_type = field_type_mask ^ field_type_masked;
                 switch (field_name_type)

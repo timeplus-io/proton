@@ -80,7 +80,6 @@ private:
 
     Forwarder forwarder;
     bool ack{false};
-    std::string token;
 
     std::list<ChannelPtr> ts_sorted_channels;
     std::unordered_map<uint32_t, std::list<ChannelPtr>::iterator> channels;

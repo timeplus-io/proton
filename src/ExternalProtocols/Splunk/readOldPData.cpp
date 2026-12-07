@@ -5,6 +5,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ZlibInflatingReadBuffer.h>
+#include "Common/Exception.h"
 
 namespace DB::SPLK
 {
@@ -138,12 +139,20 @@ EventPtr doReadOldPData(ReadBuffer & rb, UInt32 num_keys, UInt32 remaining_bytes
         UInt32 key_length = 0;
 
         DB::readBinaryBigEndian(key_length, rb);
-        chassert(rb.available() >= key_length + 4);
+        ensureEnoughAvailableData(key_length + 4, rb, forwarder, true);
         UInt32 value_length = readBinaryBigEndianUInt32(rb.position() + key_length);
 
         readKeyValue(rb, key_length, value_length, event, forwarder);
 
-        chassert(remaining_bytes >= 4 + key_length + 4 + value_length);
+        if (remaining_bytes < 4 + key_length + 4 + value_length)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Invalid key/value length: forwarder={} key_length={} value_length={} remaining={}",
+                forwarder.string(),
+                key_length,
+                value_length,
+                remaining_bytes);
+
         remaining_bytes -= (4 + key_length + 4 + value_length);
     }
 
@@ -165,7 +174,7 @@ EventPtr doReadOldPDataCompressed(ReadBuffer & rb, UInt32 num_keys, const Forwar
         DB::readBinary(key_length, rb);
 
         UInt32 value_length = readBinaryUInt32(rb.position() + key_length);
-        chassert(rb.available() >= key_length + 4);
+        ensureEnoughAvailableData(key_length + 4, rb, forwarder, true);
 
         readKeyValue(rb, key_length, value_length, event, forwarder);
     }
