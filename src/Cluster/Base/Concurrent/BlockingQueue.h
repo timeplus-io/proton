@@ -2,7 +2,7 @@
 
 #include <cassert>
 #include <condition_variable>
-#include <list>
+#include <deque>
 #include <mutex>
 #include <optional>
 
@@ -11,7 +11,7 @@ namespace cluster
 /// A naive blocking queue implementation.
 /// Revisit this
 
-template <typename T, typename Queue = std::list<T>>
+template <typename T, typename Queue = std::deque<T>>
 class BlockingQueue
 {
 public:
@@ -71,6 +71,28 @@ public:
     }
 
     bool add(T && v, int64_t timeout_ms)
+    {
+        {
+            std::unique_lock lock{mu};
+
+            if (queue.size() >= max_size)
+            {
+                auto status = cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return queue.size() < max_size; });
+                if (!status)
+                    return false;
+            }
+
+            queue.push_back(std::move(v));
+            assert(queue.size() <= max_size);
+        }
+
+        /// Notify one waiting thread we have one item to consume
+        cv.notify_one();
+
+        return true;
+    }
+
+    bool add(T & v, int64_t timeout_ms)
     {
         {
             std::unique_lock lock{mu};
@@ -270,6 +292,47 @@ public:
         cv.notify_all();
 
         return r;
+    }
+
+    /// Drain into a caller-supplied buffer, reusing its allocated memory across calls.
+    /// On return, `out` holds the drained items and the internal queue holds `out`'s
+    /// (now-empty) storage, ready to accept new items without going to the allocator.
+    /// The caller is responsible for processing and clearing `out` before the next call.
+    /// This only makes sense for std::dequeue data structure not for std::list
+    /// since std::dequeue::clear() will retain at least one block of memory for reuse
+    void drain(Queue & out)
+    {
+        out.clear();
+        {
+            std::unique_lock lock{mu};
+            if (queue.empty())
+                return;
+
+            out.swap(queue);
+            assert(queue.empty());
+        }
+        cv.notify_all();
+    }
+
+    /// drain(out, timeout_ms) — same as drain(out) but waits up to timeout_ms for at
+    /// least one item before returning. Returns immediately (out stays empty) on timeout.
+    void drain(Queue & out, int64_t timeout_ms)
+    {
+        out.clear();
+        {
+            std::unique_lock lock{mu};
+
+            if (queue.empty())
+            {
+                auto status = cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return !queue.empty(); });
+                if (!status)
+                    return;
+            }
+
+            out.swap(queue);
+            assert(queue.empty());
+        }
+        cv.notify_all();
     }
 
     size_t size() const noexcept

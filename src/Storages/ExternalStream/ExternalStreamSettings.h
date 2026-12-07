@@ -146,6 +146,25 @@ class ASTStorage;
     M(UInt64, send_timeout, 300, "Timeout in seconds for sending packets back to the client", 0) \
     M(UInt64, receive_timeout, 300, "Timeout in seconds for receiving packets from the client", 0)
 
+/// Splunk S2S settings which are not shared with the other TCP server based inputs.
+/// tcp_port, listen_host, target_stream, max_tcp_connections, send_timeout and receive_timeout
+/// come from SERVER_INPUT_EXTERNAL_STREAM_SETTINGS.
+/// `batch_size` is shared with the NATS JetStream settings, which define it once.
+#define SPLUNK_S2S_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, version, "v4", "S2S version", 0) \
+    M(String, event_breaker, "", "Event breaker which is used to break the unbroken events (usually from universal forwarder). By default, system defined rule will be used", 0) \
+    M(UInt64, event_breaker_buffer_timeout_ms, 2000, "Timeout in milliseconds Event Breaker will wait for new data to be sent to a specific channel, before sending out to the target stream", 0) \
+    M(UInt64, force_break_event_size, 4096, "Force break out an event when reaching this threshold even when there is no event breaker / delimiter shows up", 0) \
+    M(UInt64, batch_timeout_ms, 500, "Timeout in milliseconds before committing to the target stream", 0) \
+    M(String, tokens, "", "S2S tokens separated by ';' for authentication during handshake", 0) \
+    M(Bool, drop_control_fields, true, "If dropping the control fields when parsing S2S wire packets", 0) \
+    M(Bool, extract_metrics, false, "If extracting metrics when parsing S2S wire packets", 0) \
+    M(Bool, use_forwarder_timezone, false, "If using forwarder timezone when dealing with event timestamp", 0) \
+    M(UInt64, max_channels, 1000, "Max outstanding S2S channels", 0) \
+    M(UInt64, channel_idle_timeout_ms, 600000, "When a channel's idleness reaches this duration, it will be garbaged collected", 0) \
+    M(UInt64, idle_connection_timeout, 3600, "Timeout in seconds for receiving S2S packets from Splunk forwarder etc", 0) \
+    M(UInt64, receive_buffer_size, 67108864, "Read buffer size in bytes to receive incoming S2S packets from Splunk forwarder", 0)
+
 #define SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, token_type, "", "Authentication token type. (Splunk, Bearer)", 0) \
     M(String, token, "", "Authentication token value. For input, if not specified, external stream UUID is used as HEC token.", 0)
@@ -179,6 +198,7 @@ class ASTStorage;
     HTTP_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
     SERVER_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    SPLUNK_S2S_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS)
