@@ -90,7 +90,7 @@ Pulsar::Pulsar(
     , client(serviceUrl(), createClientConfig(settings))
     , external_stream_counter(std::move(counter))
 {
-    assert(settings->type.value == StreamTypes::PULSAR);
+    assert(settings->type.value == ExternalStreamTypes::PULSAR);
     const auto & columns = getInMemoryMetadataPtr()->getColumns();
     if (columns.has(ProtonConsts::RESERVED_MESSAGE_KEY))
     {

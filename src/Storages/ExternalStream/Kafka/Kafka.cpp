@@ -17,12 +17,13 @@
 #include <Storages/ExternalStream/Kafka/Kafka.h>
 #include <Storages/ExternalStream/Kafka/KafkaSink.h>
 #include <Storages/ExternalStream/Kafka/KafkaSource.h>
+#include <Storages/ExternalStream/StorageExternalStreamImpl.h>
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/parseShards.h>
 #include <Common/ProtonCommon.h>
 #include <Common/logger_useful.h>
-#include "Storages/ExternalStream/StorageExternalStreamImpl.h"
+
 #include <Formats/FormatSettings.h>
 #include <Formats/KafkaSchemaRegistryForAvro.h>
 
@@ -405,7 +406,7 @@ std::vector<Int64> Kafka::getOffsets(const SeekToInfoPtr & seek_to_info, const s
 
 void Kafka::validateSettings(const ExternalStreamSettingsPtr & new_settings, bool /*change_settings*/, const ContextPtr & /*context_*/) const
 {
-    chassert(new_settings->type.value == StreamTypes::KAFKA || new_settings->type.value == StreamTypes::REDPANDA);
+    chassert(new_settings->type.value == ExternalStreamTypes::KAFKA || new_settings->type.value == ExternalStreamTypes::REDPANDA);
 
     if (new_settings->topic.value.empty())
     {

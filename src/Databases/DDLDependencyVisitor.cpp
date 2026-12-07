@@ -132,8 +132,7 @@ void DDLDependencyVisitor::visit(const ASTStorage & storage, Data & data)
     {
         ExternalStreamSettings settings;
         settings.loadFromQuery(const_cast<ASTStorage &>(storage), /*throw_on_unknown=*/ false);
-        auto add_dependency = [&](String target_stream, const String & database_hint)
-        {
+        auto add_dependency = [&](String target_stream, const String & database_hint) {
             if (target_stream.empty())
                 return;
 
@@ -149,12 +148,13 @@ void DDLDependencyVisitor::visit(const ASTStorage & storage, Data & data)
             data.dependencies.emplace(std::move(name));
         };
 
-        if (settings.type.value == StreamTypes::TIMEPLUS && hasLocalAddress(settings.hosts, settings.secure))
+        if (settings.type.value == ExternalStreamTypes::TIMEPLUS && hasLocalAddress(settings.hosts, settings.secure))
             add_dependency(settings.stream, settings.db);
 
-        /// Push-input external streams write into a target stream, so it must be loaded first.
         if (settings.type.value == ExternalStreamTypes::SYSLOG || settings.type.value == ExternalStreamTypes::NETFLOW)
+        {
             add_dependency(settings.target_stream.value, {});
+        }
 
         if (settings.type.value == ExternalStreamTypes::SPLUNK_S2S || settings.type.value == ExternalStreamTypes::SPLUNK_HEC)
             add_dependency(settings.target_stream.value, {});
@@ -178,7 +178,9 @@ void DDLDependencyVisitor::visit(const ASTStorage & storage, Data & data)
         if (settings.type.value == ExternalStreamTypes::DATADOG)
         {
             for (const auto & target_stream :
-                 {settings.logs_target_stream, settings.processes_target_stream, settings.metrics_target_stream})
+                 {settings.logs_target_stream,
+                  settings.processes_target_stream,
+                  settings.metrics_target_stream})
             {
                 if (target_stream.changed)
                     add_dependency(target_stream.value, {});

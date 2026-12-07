@@ -193,9 +193,6 @@
     M(LocalFileSystemShortWrite, "Short write to local file system") \
     \
     M(S3DiskNoKeyErrors, "The number of `NoSuchKey` errors that occur when reading data from S3 cloud storage through ClickHouse disks.") \
-    M(S3CachedCredentialsProviders, "Total number of cached credentials providers") \
-    M(PythonGILWait, "Number of threads currently waiting to enter the Python runtime scope") \
-    M(PythonLivePipelines, "Number of active pipeline stages currently holding a reference to the embedded Python runtime (external-stream sources + Python UDF transforms). Grows with concurrent Python-touching queries and should return to zero when idle.") \
     M(DistrCacheServerConnections, "Number of open connections to ClickHouse server from Distributed Cache") \
     \
     M(SchedulerIOReadScheduled, "Number of IO reads are being scheduled currently") \
@@ -211,6 +208,11 @@
     M(HTTPConnectionsTotal, "Total count of all sessions: stored in the pool and actively used right now for http hosts") \
     \
     M(AddressesActive, "Total count of addresses which are used for creation connections with connection pools") \
+    \
+    M(S3CachedCredentialsProviders, "Total number of cached credentials providers") \
+    \
+    M(PythonGILWait, "Number of threads currently waiting to enter the Python runtime scope") \
+    M(PythonLivePipelines, "Number of active pipeline stages currently holding a reference to the embedded Python runtime (external-stream sources + Python UDF transforms). Grows with concurrent Python-touching queries and should return to zero when idle.") \
 
 
 namespace CurrentMetrics
