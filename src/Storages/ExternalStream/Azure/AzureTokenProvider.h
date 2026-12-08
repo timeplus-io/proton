@@ -1,12 +1,10 @@
 #pragma once
 
 #include <Storages/ExternalStream/HTTP/TokenProvider.h>
-#include <Common/Logger.h>
 #include <Common/SharedMutex.h>
 #include <Common/Stopwatch.h>
 
 #include <Poco/Net/HTTPRequest.h>
-#include <Poco/URI.h>
 
 
 namespace DB::ExternalStream
