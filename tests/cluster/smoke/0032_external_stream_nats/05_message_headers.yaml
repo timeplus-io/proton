@@ -1,0 +1,54 @@
+description: NATS JetStream message headers support via _tp_message_headers column
+cluster:
+  - p1k1
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_05
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_05 (
+        key string,
+        value int32,
+        _tp_message_headers map(string, string)
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.headers',
+        data_format = 'JSONEachRow',
+        one_message_per_row = true;
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: |
+      insert into ex_nats_05 (key, value, _tp_message_headers) values ('one', 1, {'test_id': 'smoke_test_32_05', 'idx': '1'})('two', 2, {'test_id': 'smoke_test_32_05', 'idx': '2'})('three', 3, {'test_id': 'smoke_test_32_05', 'idx': '3'})
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-05-headers-read
+    query: select key, value, _tp_message_headers from table(ex_nats_05)
+    schema:
+      - name: key
+        type: string
+      - name: value
+        type: int32
+      - name: _tp_message_headers
+        type: map(string, string)
+
+  - type: check
+    target_name: nats-05-headers-read
+    expected_result:
+      - ["one", 1, {"test_id": "smoke_test_32_05", "idx": "1"}]
+      - ["two", 2, {"test_id": "smoke_test_32_05", "idx": "2"}]
+      - ["three", 3, {"test_id": "smoke_test_32_05", "idx": "3"}]
+
+  - type: query
+    sql: drop stream if exists ex_nats_05

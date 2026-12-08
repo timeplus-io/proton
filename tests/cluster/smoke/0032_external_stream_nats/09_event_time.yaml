@@ -1,0 +1,58 @@
+description: NATS JetStream event time (_tp_time) support
+cluster:
+  - p1k1
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_09
+
+  - type: wait
+    time: 1
+
+  # Create stream with _tp_time column defined (requires one_message_per_row)
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_09 (
+        data string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.eventtime',
+        data_format = 'RawBLOB',
+        one_message_per_row = true;
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_09 (data) VALUES ('event-time-test')
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-09-eventtime
+    query: |
+      select
+        data,
+        to_type_name(_tp_time) as time_type,
+        to_type_name(_tp_append_time) as append_time_type
+      from table(ex_nats_09)
+    schema:
+      - name: data
+        type: string
+      - name: time_type
+        type: string
+      - name: append_time_type
+        type: string
+
+  - type: check
+    target_name: nats-09-eventtime
+    expected_result:
+      - - 'event-time-test'
+        - "datetime64(3, 'UTC')"
+        - "datetime64(3, 'UTC')"
+
+  - type: query
+    sql: drop stream if exists ex_nats_09

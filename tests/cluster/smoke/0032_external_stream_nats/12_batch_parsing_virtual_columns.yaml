@@ -1,0 +1,100 @@
+tags:
+  - batch parsing
+  - virtual columns
+
+description: |
+  Test NATS JetStream batch parsing with virtual columns.
+  When virtual columns are requested, batch parsing requires that
+  each message produces exactly one row (rows == message count).
+  Steps:
+    1.Create external stream with JSONEachRow format
+    2.Query with parse_messages_in_batch=1 and virtual columns
+    3.Publish multiple JSON messages
+    4.Verify batch parsing works correctly with virtual columns
+
+cluster:
+  - p1k1
+
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_12
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_12 (
+        id int32,
+        value string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.batch_vcols',
+        data_format = 'JSONEachRow',
+        batch_size = 10;
+
+  - type: wait
+    time: 2
+
+  # Test 1: batch parsing with virtual columns (should work since 1 msg = 1 row)
+  - type: stream
+    name: nats-12-batch-vcols-1
+    query: select id, value, _nats_subject from ex_nats_12 settings parse_messages_in_batch=1, record_consume_batch_count=5;
+    schema:
+      - name: id
+        type: int32
+      - name: value
+        type: string
+      - name: _nats_subject
+        type: string
+
+  # Test 2: batch parsing with message key virtual column
+  - type: stream
+    name: nats-12-batch-vcols-2
+    query: select id, value, _nats_subject from ex_nats_12 settings parse_messages_in_batch=1, record_consume_batch_count=5;
+    schema:
+      - name: id
+        type: int32
+      - name: value
+        type: string
+      - name: _nats_subject
+        type: string
+
+  - type: wait
+    time: 2
+
+  # Publish messages
+  - type: query
+    sql: insert into ex_nats_12(id, value) values (1, 'vcols-test-1'), (2, 'vcols-test-2'), (3, 'vcols-test-3');
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: insert into ex_nats_12(id, value) values (4, 'vcols-test-4'), (5, 'vcols-test-5');
+
+  - type: wait
+    time: 5
+
+  - type: check
+    target_name: nats-12-batch-vcols-1
+    expected_result:
+      - [1, 'vcols-test-1', 'proton.test.batch_vcols']
+      - [2, 'vcols-test-2', 'proton.test.batch_vcols']
+      - [3, 'vcols-test-3', 'proton.test.batch_vcols']
+      - [4, 'vcols-test-4', 'proton.test.batch_vcols']
+      - [5, 'vcols-test-5', 'proton.test.batch_vcols']
+
+  - type: check
+    target_name: nats-12-batch-vcols-2
+    expected_result:
+      - [1, 'vcols-test-1', 'proton.test.batch_vcols']
+      - [2, 'vcols-test-2', 'proton.test.batch_vcols']
+      - [3, 'vcols-test-3', 'proton.test.batch_vcols']
+      - [4, 'vcols-test-4', 'proton.test.batch_vcols']
+      - [5, 'vcols-test-5', 'proton.test.batch_vcols']
+
+  - type: query
+    sql: drop stream if exists ex_nats_12

@@ -1,31 +1,30 @@
-description: RawBLOB format for NATS JetStream external stream
+description: RawBLOB format for NATS JetStream external stream. Set 'p1k1' to only run locally but skip on CI
 cluster:
   - p1k1
 steps:
   - type: query
-    sql: drop stream if exists ex_nats_02
+    sql: drop stream if exists ex_nats_01
 
   - type: wait
     time: 1
 
   - type: query
     sql: |
-      CREATE EXTERNAL STREAM ex_nats_02 (
+      CREATE EXTERNAL STREAM ex_nats_01 (
         raw string
       )
       SETTINGS type = 'nats_jetstream',
         url = 'nats://nats:4222',
         stream_name = 'PROTON_TEST',
         subject = 'proton.test.raw',
-        data_format = 'RawBLOB',
-        deliver_policy = 'new';
+        data_format = 'RawBLOB';
 
   - type: wait
     time: 2
 
   - type: stream
     name: nats-02-raw
-    query: select raw from ex_nats_02
+    query: select raw from ex_nats_01
     schema:
       - name: raw
         type: string
@@ -35,11 +34,11 @@ steps:
 
   - type: query
     sql: |
-      INSERT INTO ex_nats_02 (raw) VALUES ('hello nats')
+      INSERT INTO ex_nats_01 (raw) VALUES ('hello nats')
 
   - type: query
     sql: |
-      INSERT INTO ex_nats_02 (raw) VALUES ('jetstream works')
+      INSERT INTO ex_nats_01 (raw) VALUES ('jetstream works')
 
   - type: wait
     time: 3
@@ -51,4 +50,4 @@ steps:
       - ['jetstream works']
 
   - type: query
-    sql: drop stream if exists ex_nats_02
+    sql: drop stream if exists ex_nats_01

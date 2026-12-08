@@ -1,0 +1,140 @@
+description: NATS JetStream seek positions - earliest, latest, sequence-based
+cluster:
+  - p1k1
+steps:
+  # First, publish some messages that will exist before we start reading
+  - type: query
+    sql: drop stream if exists ex_nats_07_pre
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_07_pre (
+        id int32,
+        msg string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.seek',
+        data_format = 'JSONEachRow';
+
+  - type: wait
+    time: 2
+
+  # Publish initial messages
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_07_pre (id, msg) VALUES (1, 'first')
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_07_pre (id, msg) VALUES (2, 'second')
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_07_pre (id, msg) VALUES (3, 'third')
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: drop stream ex_nats_07_pre
+
+  - type: wait
+    time: 1
+
+  # Test 1: seek to earliest - should read all existing messages
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_07_earliest (
+        id int32,
+        msg string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.seek',
+        data_format = 'JSONEachRow';
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-07-earliest
+    query: select id, msg from ex_nats_07_earliest settings seek_to='earliest'
+    schema:
+      - name: id
+        type: int32
+      - name: msg
+        type: string
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: nats-07-earliest
+    expected_result:
+      - [1, 'first']
+      - [2, 'second']
+      - [3, 'third']
+
+  - type: query
+    sql: drop stream ex_nats_07_earliest
+
+  - type: wait
+    time: 1
+
+  # Test 2: seek to latest - should only read new messages after subscription
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_07_latest (
+        id int32,
+        msg string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.seek',
+        data_format = 'JSONEachRow';
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-07-latest
+    query: select id, msg from ex_nats_07_latest settings seek_to='latest'
+    schema:
+      - name: id
+        type: int32
+      - name: msg
+        type: string
+
+  - type: wait
+    time: 2
+
+  # Publish new messages after subscription started
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_07_latest (id, msg) VALUES (4, 'fourth')
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_07_latest (id, msg) VALUES (5, 'fifth')
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: nats-07-latest
+    expected_result:
+      - [4, 'fourth']
+      - [5, 'fifth']
+
+  - type: query
+    sql: drop stream ex_nats_07_latest
+
+  - type: wait
+    time: 1
