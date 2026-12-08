@@ -25,7 +25,7 @@
 #include <Storages/ExternalStream/Iceberg/Iceberg.h>
 #include <Storages/ExternalStream/Kafka/Kafka.h>
 #include <Storages/ExternalStream/Log/FileLog.h>
-// TODO: #include <Storages/ExternalStream/NATSJetStream/NATSJetStream.h>
+#include <Storages/ExternalStream/NATSJetStream/NATSJetStream.h>
 #include <Storages/ExternalStream/Netflow/Netflow.h>
 #if USE_GRPC
 #include <Storages/ExternalStream/OpenTelemetry/OpenTelemetry.h>
@@ -217,20 +217,19 @@ StoragePtr createExternalStream(
         return std::make_unique<ExternalStream::ElasticHTTP>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
-// #if USE_NATSIO
-//     if (type == ExternalStreamTypes::NATS_JETSTREAM)
-//         return std::make_unique<ExternalStream::NATSJetStream>(
-//             std::move(storage_id),
-//             std::move(storage_metadata),
-//             std::move(external_stream_settings),
-//             attach,
-//             std::move(external_stream_counter),
-//             std::move(context));
-// #else
-//     if (type == ExternalStreamTypes::NATS_JETSTREAM)
-//         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-//                         "NATS JetStream external stream is disabled, rebuild with USE_NATSIO");
-// #endif
+#if USE_NATSIO
+    if (type == ExternalStreamTypes::NATS_JETSTREAM)
+        return std::make_unique<ExternalStream::NATSJetStream>(
+            std::move(storage_id),
+            std::move(storage_metadata),
+            std::move(external_stream_settings),
+            std::move(external_stream_counter),
+            std::move(context));
+#else
+    if (type == ExternalStreamTypes::NATS_JETSTREAM)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "NATS JetStream external stream is disabled, rebuild with USE_NATSIO");
+#endif
 
 #if USE_PYTHON_UDF
     if (type == ExternalStreamTypes::PYTHON)
