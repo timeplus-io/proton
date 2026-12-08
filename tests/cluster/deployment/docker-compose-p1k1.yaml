@@ -86,7 +86,7 @@ services:
       restart_policy:
         condition: on-failure
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-02-07T23-21-09Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z  # MinIO-compatible fork; official MinIO images are no longer publicly pullable
     container_name: ${CONTAINER_NAME_PREFIX}_minio
     environment:
     - MINIO_ROOT_USER=minioroot
