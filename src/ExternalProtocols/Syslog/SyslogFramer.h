@@ -3,9 +3,6 @@
 #include <Core/Types.h>
 #include <IO/ReadBuffer.h>
 
-#include <optional>
-#include <string>
-
 namespace DB::Syslog
 {
 
@@ -59,7 +56,10 @@ public:
     size_t getMaxMessageSize() const { return max_message_size; }
 
 private:
-    bool parseOctetCount(ReadBuffer & buffer, size_t & count, size_t & prefix_length);
+    /// Newline framing with already-consumed bytes prepended to the message.
+    /// Used when a digit run that looked like an octet-count prefix turns out to
+    /// be the beginning of a newline-framed message.
+    FrameResult extractNewlineFramedImpl(ReadBuffer & buffer, String && initial) const;
 
     size_t max_message_size;
 };

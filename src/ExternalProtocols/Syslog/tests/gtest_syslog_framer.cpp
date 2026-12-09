@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <random>
 #include <sstream>
 #include <vector>
@@ -463,6 +464,156 @@ TEST(SyslogFramer, EdgeCases)
         FrameResult result = framer.extractMessage(buffer);
         EXPECT_TRUE(result.complete);
         EXPECT_EQ(result.message, "Hello");
+    }
+}
+
+namespace
+{
+
+/// ReadBuffer that exposes at most `chunk_size` bytes per refill, simulating how a
+/// socket delivers a stream in arbitrarily sized pieces.
+class ChunkedReadBuffer final : public ReadBuffer
+{
+public:
+    ChunkedReadBuffer(String data_, size_t chunk_size_)
+        : ReadBuffer(nullptr, 0)
+        , data(std::move(data_))
+        , chunk_size(std::max<size_t>(1, chunk_size_))
+    {
+    }
+
+private:
+    bool nextImpl() override
+    {
+        if (offset >= data.size())
+            return false;
+
+        size_t n = std::min(chunk_size, data.size() - offset);
+        BufferBase::set(data.data() + offset, n, 0);
+        offset += n;
+        return true;
+    }
+
+    String data;
+    size_t chunk_size;
+    size_t offset = 0;
+};
+
+}
+
+/// Octet-count frames whose prefix and/or payload span several buffer refills
+TEST(SyslogFramer, OctetCountFrameSplitAcrossChunks)
+{
+    SyslogFramer framer(64);
+    String payload = "hello world, split across many reads";
+    String stream = std::to_string(payload.size()) + " " + payload;
+
+    for (size_t chunk_size : {1, 2, 3, 5, 8, 16, 64})
+    {
+        ChunkedReadBuffer buffer(stream, chunk_size);
+        FrameResult result = framer.extractMessage(buffer);
+        EXPECT_TRUE(result.complete) << "chunk_size=" << chunk_size;
+        EXPECT_EQ(result.message, payload) << "chunk_size=" << chunk_size;
+    }
+}
+
+/// All parts of the framing (digits, separator, payload) can be split, including
+/// zero-length frames followed by more frames
+TEST(SyslogFramer, MultipleOctetCountFramesAcrossChunks)
+{
+    SyslogFramer framer(64);
+    std::vector<String> messages = {"hello", "", "world!", "a slightly longer message"};
+    String stream;
+    for (const auto & message : messages)
+        stream += std::to_string(message.size()) + " " + message;
+
+    for (size_t chunk_size : {1, 3, 7, 32})
+    {
+        ChunkedReadBuffer buffer(stream, chunk_size);
+        std::vector<String> extracted;
+
+        while (!buffer.eof())
+        {
+            FrameResult result = framer.extractMessage(buffer);
+            if (!result.complete)
+                break;
+            extracted.push_back(result.message);
+        }
+
+        EXPECT_EQ(extracted, messages) << "chunk_size=" << chunk_size;
+    }
+}
+
+/// Oversized octet-count frames must be skipped even when their payload spans
+/// refills, and the following frame must still be extracted
+TEST(SyslogFramer, OversizedOctetCountFrameAcrossChunks)
+{
+    SyslogFramer framer(8);
+    /// 10-byte oversize frame followed by a valid 5-byte frame
+    String stream = "10 0123456789" + String("5 hello\n");
+
+    for (size_t chunk_size : {1, 2, 4, 8})
+    {
+        ChunkedReadBuffer buffer(stream, chunk_size);
+
+        FrameResult skipped = framer.extractMessage(buffer);
+        EXPECT_FALSE(skipped.complete) << "chunk_size=" << chunk_size;
+
+        FrameResult next = framer.extractMessage(buffer);
+        EXPECT_TRUE(next.complete) << "chunk_size=" << chunk_size;
+        EXPECT_EQ(next.message, "hello") << "chunk_size=" << chunk_size;
+    }
+}
+
+/// A newline-framed message that starts with digits must not be mistaken for an
+/// octet-count frame when the leading digit run is split from its delimiter
+TEST(SyslogFramer, NewlineMessageStartingWithDigitsAcrossChunks)
+{
+    SyslogFramer framer(64);
+    String message = "2023-01-01T00:00:00Z host app: hello";
+
+    for (size_t chunk_size : {4, 5, 6, 8})
+    {
+        ChunkedReadBuffer buffer(message + "\n", chunk_size);
+        FrameResult result = framer.extractMessage(buffer);
+        EXPECT_TRUE(result.complete) << "chunk_size=" << chunk_size;
+        EXPECT_EQ(result.message, message) << "chunk_size=" << chunk_size;
+    }
+}
+
+/// More than 10 leading digits can never be an octet count, even when split
+TEST(SyslogFramer, LongDigitRunIsTreatedAsNewline)
+{
+    SyslogFramer framer(1024);
+    String message = "1234567890123 is not an octet count";
+
+    for (size_t chunk_size : {5, 10, 11, 16})
+    {
+        ChunkedReadBuffer buffer(message + "\n", chunk_size);
+        FrameResult result = framer.extractMessage(buffer);
+        ASSERT_TRUE(result.complete) << "chunk_size=" << chunk_size;
+        EXPECT_EQ(result.message, message) << "chunk_size=" << chunk_size;
+    }
+}
+
+/// Incomplete frames at EOF must return incomplete instead of hanging or
+/// misreporting a message
+TEST(SyslogFramer, IncompleteOctetFrameAcrossChunks)
+{
+    SyslogFramer framer(64);
+
+    /// Prefix says 100 bytes, only 5 are present
+    {
+        ChunkedReadBuffer buffer("100 short", 3);
+        FrameResult result = framer.extractMessage(buffer);
+        EXPECT_FALSE(result.complete);
+    }
+
+    /// EOF in the middle of the digit run
+    {
+        ChunkedReadBuffer buffer("12", 1);
+        FrameResult result = framer.extractMessage(buffer);
+        EXPECT_FALSE(result.complete);
     }
 }
 
