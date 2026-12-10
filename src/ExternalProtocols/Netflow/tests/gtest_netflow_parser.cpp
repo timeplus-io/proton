@@ -339,7 +339,7 @@ TEST(NetflowParser, ParsesV5Record)
     auto config = makeConfig();
     config->enable_v9 = false;
     config->enable_ipfix = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     auto packet = buildV5Packet();
@@ -383,7 +383,7 @@ TEST(NetflowParser, EmitsRawPayloadWhenEnabled)
 {
     auto config = makeConfig();
     config->emit_raw = true;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     auto packet = buildV5Packet();
@@ -403,7 +403,7 @@ TEST(NetflowParser, ParsesV9TemplateAndData)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_ipfix = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 256;
@@ -452,7 +452,7 @@ TEST(NetflowParser, V9MissingTemplateSkipsFlowSet)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_ipfix = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     auto data_packet = buildV9DataPacket(256, 256, 100000, 1000, 0xCB007101, 0xC0A80005, 1234, 80, 6, 2000, 20, 90000, 100000);
@@ -468,7 +468,7 @@ TEST(NetflowParser, V9TemplateScopedByExporter)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_ipfix = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 256;
@@ -494,7 +494,7 @@ TEST(NetflowParser, ParsesIPFIXTemplateAndData)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_v9 = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 256;
@@ -535,7 +535,7 @@ TEST(NetflowParser, BytesPreferPostDeltaWhenDeltaMissing)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_v9 = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 300;
@@ -574,7 +574,7 @@ TEST(NetflowParser, V5ICMPTypeCodeExtraction)
     auto config = makeConfig();
     config->enable_v9 = false;
     config->enable_ipfix = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     /// Build a V5 packet with ICMP protocol (1) and dstport encoding ICMP type/code
@@ -661,7 +661,7 @@ TEST(NetflowParser, V5NonICMPDoesNotHaveICMPFields)
     auto config = makeConfig();
     config->enable_v9 = false;
     config->enable_ipfix = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     /// Use standard V5 packet with TCP (prot=6)
@@ -721,7 +721,7 @@ TEST(NetflowParser, IPFIXOptionsTemplateIsParsedCorrectly)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_v9 = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 257;
@@ -769,7 +769,7 @@ TEST(NetflowParser, SafeStollHandlesMalformedValues)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_v9 = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 400;
@@ -811,7 +811,7 @@ TEST(NetflowParser, IPFIXIcmpTypeCodeCombinedExtraction)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_v9 = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 500;
@@ -857,7 +857,7 @@ TEST(NetflowParser, IPFIXIcmpSeparateFieldsExtraction)
     auto config = makeConfig();
     config->enable_v5 = false;
     config->enable_v9 = false;
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 501;
@@ -902,7 +902,7 @@ TEST(NetflowParser, V9AndIPFIXTemplatesDoNotCollide)
 {
     /// Test that V9 and IPFIX templates with same template_id + source_id don't collide
     auto config = makeConfig();
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     NetflowParser parser(config, cache, nullptr);
 
     const UInt16 template_id = 256;

@@ -29,6 +29,10 @@ struct NetflowInputConfig final
 
     /// Template cache (minutes)
     UInt64 template_cache_minutes = 30;
+    /// Maximum number of cached v9/IPFIX templates in total (must be > 0).
+    UInt64 template_cache_max_entries = 10000;
+    /// Maximum number of cached v9/IPFIX templates per exporter IP (0 = unlimited).
+    UInt64 template_cache_max_entries_per_exporter = 1000;
 
     /// Security - IP allowlist/denylist
     String ip_allowlist_regex = ".*";

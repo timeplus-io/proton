@@ -9,6 +9,8 @@
 #include <boost/noncopyable.hpp>
 
 #include <atomic>
+#include <list>
+#include <optional>
 
 namespace DB::Netflow
 {
@@ -57,13 +59,15 @@ struct TemplateCacheMetrics
     UInt64 cache_hits = 0;
     UInt64 cache_misses = 0;
     UInt64 templates_expired = 0;
+    UInt64 templates_evicted = 0;
     UInt64 current_size = 0;
 };
 
 class TemplateCache final : private boost::noncopyable
 {
 public:
-    explicit TemplateCache(UInt64 cache_minutes);
+    TemplateCache(UInt64 cache_minutes, UInt64 max_entries_);
+    TemplateCache(UInt64 cache_minutes, UInt64 max_entries_, UInt64 max_entries_per_exporter_);
 
     void put(const Template & tmpl);
     std::optional<Template> get(const TemplateKey & key);
@@ -75,15 +79,36 @@ public:
     TemplateCacheMetrics getMetrics(bool reset = false);
 
 private:
+    struct Entry
+    {
+        Template tmpl;
+        std::list<TemplateKey>::iterator global_lru_it;
+        std::list<TemplateKey>::iterator exporter_lru_it;
+    };
+
+    using TemplateMap = absl::flat_hash_map<TemplateKey, Entry>;
+    using LruList = std::list<TemplateKey>;
+
+    /// Remove an entry from the map and from both LRU indexes.
+    void eraseEntry(TemplateMap::iterator it);
+
     mutable SharedMutex mutex;
-    absl::flat_hash_map<TemplateKey, Template> templates;
+    TemplateMap templates;
+    /// Most recently refreshed keys are at the front. Used for global eviction.
+    LruList global_lru;
+    /// Per-exporter LRU lists, most recently refreshed at the front. Used to
+    /// prevent a single (possibly spoofed) exporter from monopolizing the cache.
+    absl::flat_hash_map<String, LruList> exporter_lru;
     std::chrono::minutes cache_duration;
+    UInt64 max_entries;
+    UInt64 max_entries_per_exporter;
 
     /// Metrics counters
     std::atomic<UInt64> templates_received{0};
     std::atomic<UInt64> cache_hits{0};
     std::atomic<UInt64> cache_misses{0};
     std::atomic<UInt64> templates_expired{0};
+    std::atomic<UInt64> templates_evicted{0};
 };
 
 }

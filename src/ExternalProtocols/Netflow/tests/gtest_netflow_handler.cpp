@@ -23,7 +23,7 @@ TEST(NetflowHandler, DropsDeniedIpWithoutParsing)
     config->ip_denylist_regex = "^192\\.0\\.2\\.1$";
     auto counter = std::make_shared<ExternalStreamCounter>();
     auto filter = std::make_shared<NetflowAccessFilter>(*config);
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     std::vector<FlowRecord> records;
 
     NetflowHandler handler(
@@ -43,7 +43,7 @@ TEST(NetflowHandler, CountsParseErrorsForMalformedPacket)
     auto config = makeConfig();
     auto counter = std::make_shared<ExternalStreamCounter>();
     auto filter = std::make_shared<NetflowAccessFilter>(*config);
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     std::vector<FlowRecord> records;
 
     NetflowHandler handler(
@@ -64,7 +64,7 @@ TEST(NetflowHandler, DropsOversizedPacket)
     config->max_message_size = 1;
     auto counter = std::make_shared<ExternalStreamCounter>();
     auto filter = std::make_shared<NetflowAccessFilter>(*config);
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     std::vector<FlowRecord> records;
 
     NetflowHandler handler(
@@ -84,7 +84,7 @@ TEST(NetflowHandler, DropsUnsupportedVersionPacket)
     auto config = makeConfig();
     auto counter = std::make_shared<ExternalStreamCounter>();
     auto filter = std::make_shared<NetflowAccessFilter>(*config);
-    auto cache = std::make_shared<TemplateCache>(30);
+    auto cache = std::make_shared<TemplateCache>(30, 10000);
     std::vector<FlowRecord> records;
 
     NetflowHandler handler(

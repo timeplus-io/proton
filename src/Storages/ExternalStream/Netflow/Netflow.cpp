@@ -108,7 +108,10 @@ Netflow::Netflow(
 
     netflow_config = buildNetflowConfig();
     access_filter = std::make_shared<DB::Netflow::NetflowAccessFilter>(*netflow_config);
-    template_cache = std::make_shared<DB::Netflow::TemplateCache>(netflow_config->template_cache_minutes);
+    template_cache = std::make_shared<DB::Netflow::TemplateCache>(
+        netflow_config->template_cache_minutes,
+        netflow_config->template_cache_max_entries,
+        netflow_config->template_cache_max_entries_per_exporter);
 
     auto target_id = parseStreamName(settings->target_stream.value, global_context);
     target_storage = DatabaseCatalog::instance().getTable(target_id, global_context);
@@ -160,6 +163,8 @@ DB::Netflow::NetflowInputConfigPtr Netflow::buildNetflowConfig() const
     config->enable_v9 = settings->enable_v9.value;
     config->enable_ipfix = settings->enable_ipfix.value;
     config->template_cache_minutes = settings->template_cache_minutes.value;
+    config->template_cache_max_entries = settings->template_cache_max_entries.value;
+    config->template_cache_max_entries_per_exporter = settings->template_cache_max_entries_per_exporter.value;
     config->ip_allowlist_regex = settings->ip_allowlist_regex.value;
     config->ip_denylist_regex = settings->ip_denylist_regex.value;
     config->emit_raw = settings->emit_raw.value;
@@ -233,6 +238,13 @@ void Netflow::validateSettings(const ExternalStreamSettingsPtr & new_settings, b
 
     if ((new_settings->enable_v9.value || new_settings->enable_ipfix.value) && new_settings->template_cache_minutes.value == 0)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "template_cache_minutes must be greater than 0 when v9 or IPFIX is enabled");
+
+    /// A total limit of 0 would leave the cache unbounded: attacker-controlled UDP
+    /// source IPs can always create new template keys. The per-exporter limit is
+    /// optional (0 = unlimited) because the total limit still bounds memory.
+    if ((new_settings->enable_v9.value || new_settings->enable_ipfix.value) && new_settings->template_cache_max_entries.value == 0)
+        throw Exception(
+            ErrorCodes::INVALID_CONFIG_PARAMETER, "template_cache_max_entries must be greater than 0 when v9 or IPFIX is enabled");
 
     if (new_settings->max_message_size.value == 0 || new_settings->max_message_size.value > 65535)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "max_message_size must be between 1 and 65535 for netflow external stream");
@@ -468,7 +480,7 @@ void Netflow::logStats()
         "batch_flushes={} retry_queue_depth={} since_start_received={} since_start_dropped={} since_start_parse_errors={} "
         "since_start_read_bytes={} since_start_inserted_rows={} since_start_insert_failed_rows={} since_start_batch_flushes={} "
         "recv_rps={:.2f} drop_rps={:.2f} mbps={:.2f} "
-        "templates_received={} cache_hits={} cache_misses={} templates_expired={} template_cache_size={}",
+        "templates_received={} cache_hits={} cache_misses={} templates_expired={} templates_evicted={} template_cache_size={}",
         elapsed_ms > 0 ? elapsed_ms : settings->stats_interval_ms.value,
         received,
         dropped,
@@ -492,6 +504,7 @@ void Netflow::logStats()
         tmpl_metrics.cache_hits,
         tmpl_metrics.cache_misses,
         tmpl_metrics.templates_expired,
+        tmpl_metrics.templates_evicted,
         tmpl_metrics.current_size);
 }
 

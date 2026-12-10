@@ -7,9 +7,30 @@
 namespace DB::Netflow
 {
 
+namespace
+{
+
+Template makeTemplate(UInt16 version, UInt16 template_id, UInt32 source_id, const String & exporter_ip)
+{
+    Template tmpl;
+    tmpl.version = version;
+    tmpl.template_id = template_id;
+    tmpl.source_id = source_id;
+    tmpl.exporter_ip = exporter_ip;
+    tmpl.last_refresh = std::chrono::steady_clock::now();
+    return tmpl;
+}
+
+TemplateKey makeKey(const Template & tmpl)
+{
+    return TemplateKey{tmpl.version, tmpl.template_id, tmpl.source_id, tmpl.exporter_ip};
+}
+
+}
+
 TEST(TemplateCache, ReturnsStoredTemplate)
 {
-    TemplateCache cache(30);
+    TemplateCache cache(30, 10000);
     Template tmpl;
     tmpl.version = 9;
     tmpl.template_id = 256;
@@ -29,7 +50,7 @@ TEST(TemplateCache, ReturnsStoredTemplate)
 
 TEST(TemplateCache, ExpiredTemplateIsNotReturned)
 {
-    TemplateCache cache(1);
+    TemplateCache cache(1, 10000);
     Template tmpl;
     tmpl.version = 9;
     tmpl.template_id = 100;
@@ -46,7 +67,7 @@ TEST(TemplateCache, ExpiredTemplateIsNotReturned)
 
 TEST(TemplateCache, CacheDurationZeroDisablesExpiry)
 {
-    TemplateCache cache(0);
+    TemplateCache cache(0, 10000);
     Template tmpl;
     tmpl.version = 10;
     tmpl.template_id = 200;
@@ -63,7 +84,7 @@ TEST(TemplateCache, CacheDurationZeroDisablesExpiry)
 
 TEST(TemplateCache, CleanupRemovesExpiredEntries)
 {
-    TemplateCache cache(1);
+    TemplateCache cache(1, 10000);
     auto now = std::chrono::steady_clock::now();
 
     Template expired;
@@ -87,4 +108,75 @@ TEST(TemplateCache, CleanupRemovesExpiredEntries)
     EXPECT_EQ(cache.size(), 1u);
 }
 
+TEST(TemplateCache, TotalLimitEvictsLeastRecentlyRefreshed)
+{
+    TemplateCache cache(30, /*max_entries=*/2, /*max_entries_per_exporter=*/100);
+
+    const auto first = makeTemplate(9, 1, 1, "10.0.0.1");
+    const auto second = makeTemplate(9, 2, 1, "10.0.0.2");
+    const auto third = makeTemplate(9, 3, 1, "10.0.0.3");
+
+    cache.put(first);
+    cache.put(second);
+    cache.put(third);
+
+    EXPECT_EQ(cache.size(), 2u);
+    EXPECT_FALSE(cache.get(makeKey(first)).has_value());
+    EXPECT_TRUE(cache.get(makeKey(second)).has_value());
+    EXPECT_TRUE(cache.get(makeKey(third)).has_value());
+
+    auto metrics = cache.getMetrics(/*reset=*/true);
+    EXPECT_EQ(metrics.templates_evicted, 1u);
+}
+
+TEST(TemplateCache, PerExporterLimitEvictsLeastRecentlyRefreshedForThatExporter)
+{
+    TemplateCache cache(30, /*max_entries=*/100, /*max_entries_per_exporter=*/2);
+
+    const auto first = makeTemplate(9, 1, 1, "10.0.0.1");
+    const auto second = makeTemplate(9, 2, 1, "10.0.0.1");
+    const auto third = makeTemplate(9, 3, 1, "10.0.0.1");
+    const auto other_exporter = makeTemplate(9, 4, 1, "10.0.0.2");
+
+    cache.put(first);
+    cache.put(second);
+    cache.put(third);
+    cache.put(other_exporter);
+
+    EXPECT_EQ(cache.size(), 3u);
+    EXPECT_FALSE(cache.get(makeKey(first)).has_value());
+    EXPECT_TRUE(cache.get(makeKey(second)).has_value());
+    EXPECT_TRUE(cache.get(makeKey(third)).has_value());
+    EXPECT_TRUE(cache.get(makeKey(other_exporter)).has_value());
+}
+
+TEST(TemplateCache, RefreshingTemplateUpdatesRecency)
+{
+    TemplateCache cache(30, /*max_entries=*/2, /*max_entries_per_exporter=*/100);
+
+    const auto first = makeTemplate(9, 1, 1, "10.0.0.1");
+    const auto second = makeTemplate(9, 2, 1, "10.0.0.2");
+    const auto third = makeTemplate(9, 3, 1, "10.0.0.3");
+
+    cache.put(first);
+    cache.put(second);
+    cache.put(first); /// refresh first, making second the least recently refreshed
+    cache.put(third);
+
+    EXPECT_EQ(cache.size(), 2u);
+    EXPECT_TRUE(cache.get(makeKey(first)).has_value());
+    EXPECT_FALSE(cache.get(makeKey(second)).has_value());
+    EXPECT_TRUE(cache.get(makeKey(third)).has_value());
+}
+
+TEST(TemplateCache, ZeroPerExporterLimitIsUnlimitedButTotalStillApplies)
+{
+    TemplateCache cache(30, /*max_entries=*/2, /*max_entries_per_exporter=*/0);
+
+    cache.put(makeTemplate(9, 1, 1, "10.0.0.1"));
+    cache.put(makeTemplate(9, 2, 1, "10.0.0.1"));
+    cache.put(makeTemplate(9, 3, 1, "10.0.0.1"));
+
+    EXPECT_EQ(cache.size(), 2u);
+}
 }

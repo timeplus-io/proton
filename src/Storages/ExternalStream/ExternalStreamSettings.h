@@ -191,6 +191,8 @@ class ASTStorage;
     M(Bool, enable_v9, true, "Enable NetFlow v9 support", 0) \
     M(Bool, enable_ipfix, true, "Enable IPFIX (v10) support", 0) \
     M(UInt64, template_cache_minutes, 30, "Template cache duration in minutes for v9/IPFIX", 0) \
+    M(UInt64, template_cache_max_entries, 10000, "Max cached v9/IPFIX templates across all exporters, oldest evicted; must be > 0", 0) \
+    M(UInt64, template_cache_max_entries_per_exporter, 1000, "Max cached v9/IPFIX templates per exporter IP (0 = unlimited)", 0) \
     M(Bool, emit_raw, false, "Include raw packet bytes in __netflowRaw field for passthrough", 0)
 
 #define DATADOG_AGENT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
