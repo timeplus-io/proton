@@ -40,7 +40,7 @@ FileLog::FileLog(
     , timestamp_regex(std::make_unique<re2::RE2>(settings->timestamp_regex.value))
     , linebreaker_regex(std::make_unique<re2::RE2>(settings->row_delimiter.value))
 {
-    chassert(settings->type.value == StreamTypes::LOG);
+    chassert(settings->type.value == ExternalStreamTypes::LOG);
 
     std::vector<String> file_paths;
     boost::split(file_paths, settings->log_files.value, boost::is_any_of(","));

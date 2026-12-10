@@ -1,0 +1,117 @@
+description: NATS JetStream dynamic subject routing via _tp_message_key column
+cluster:
+  - p1k1
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_06
+
+  - type: wait
+    time: 1
+
+  # Create external stream with _tp_message_key for routing
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_06 (
+        raw string,
+        _nats_subject string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.routing_base',
+        data_format = 'RawBLOB',
+        one_message_per_row = true;
+
+  - type: wait
+    time: 2
+
+  # Publish messages with dynamic subject routing via _nats_subject
+  - type: query
+    sql: |
+      insert into ex_nats_06 (raw, _nats_subject) values ('order-created', 'proton.test.routing_orders')
+
+  - type: query
+    sql: |
+      insert into ex_nats_06 (raw, _nats_subject) values ('user-event', 'proton.test.routing_users')
+
+  - type: wait
+    time: 2
+
+  # Create a stream that reads from the orders subject
+  - type: query
+    sql: drop stream if exists ex_nats_06_orders
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_06_orders (
+        raw string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.routing_orders',
+        data_format = 'RawBLOB';
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-07-routing-orders
+    query: select raw, _nats_subject from table(ex_nats_06_orders)
+    schema:
+      - name: raw
+        type: string
+      - name: _nats_subject
+        type: string
+
+  - type: check
+    target_name: nats-07-routing-orders
+    expected_result:
+      - ['order-created', 'proton.test.routing_orders']
+
+  # Create a stream that reads from the users subject
+  - type: query
+    sql: drop stream if exists ex_nats_06_users
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_06_users (
+        raw string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.routing_users',
+        data_format = 'RawBLOB';
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-07-routing-users
+    query: select raw, _nats_subject from table(ex_nats_06_users)
+    schema:
+      - name: raw
+        type: string
+      - name: _nats_subject
+        type: string
+
+  - type: check
+    target_name: nats-07-routing-users
+    expected_result:
+      - ['user-event', 'proton.test.routing_users']
+
+  - type: query
+    sql: drop stream if exists ex_nats_06_users
+
+  - type: query
+    sql: drop stream if exists ex_nats_06_orders
+
+  - type: query
+    sql: drop stream if exists ex_nats_06

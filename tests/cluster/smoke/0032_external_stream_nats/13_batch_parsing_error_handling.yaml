@@ -1,0 +1,135 @@
+tags:
+  - batch parsing
+  - error handling
+
+description: |
+  Test NATS JetStream batch parsing with error handling.
+  When batch parsing encounters errors, it should fall back to per-message parsing.
+  With input_format_ignore_parsing_errors=1, bad messages are skipped.
+  Steps:
+    1.Create external stream with JSONEachRow format
+    2.Create another stream with RawBLOB format to publish invalid JSON
+    3.Query with parse_messages_in_batch=1 and input_format_ignore_parsing_errors=1
+    4.Publish mix of valid and invalid JSON messages
+    5.Verify good messages are parsed correctly (bad ones skipped)
+
+cluster:
+  - p1k1
+
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_13
+
+  - type: query
+    sql: drop stream if exists ex_nats_13_raw
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_13 (
+        id int32,
+        value string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.batch_error',
+        data_format = 'JSONEachRow',
+        batch_size = 10;
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_13_raw (
+        _raw string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.batch_error',
+        data_format = 'RawBLOB';
+
+  - type: wait
+    time: 2
+
+  # Start streaming queries with batch parsing and error handling
+  - type: stream
+    name: nats-13-batch-error-1
+    query: select id, value from ex_nats_13 settings parse_messages_in_batch=1, input_format_ignore_parsing_errors=1, record_consume_batch_count=5;
+    schema:
+      - name: id
+        type: int32
+      - name: value
+        type: string
+
+  - type: stream
+    name: nats-13-batch-error-2
+    query: select id, value from ex_nats_13 settings parse_messages_in_batch=1, input_format_ignore_parsing_errors=1, record_consume_batch_count=5;
+    schema:
+      - name: id
+        type: int32
+      - name: value
+        type: string
+
+  - type: wait
+    time: 2
+
+  # Publish valid JSON message
+  - type: query
+    sql: insert into ex_nats_13(id, value) values (1, 'valid-1')
+
+  - type: wait
+    time: 1
+
+  # Publish invalid JSON (malformed - missing closing brace) using RawBLOB
+  - type: query
+    sql: |
+      insert into ex_nats_13_raw(_raw) values ('"id": 2, "value": "bad"')
+
+  - type: wait
+    time: 1
+
+  # Publish more valid JSON messages
+  - type: query
+    sql: insert into ex_nats_13(id, value) values (3, 'valid-3'), (4, 'valid-4')
+
+  - type: wait
+    time: 1
+
+  # Publish another invalid JSON
+  - type: query
+    sql: insert into ex_nats_13_raw(_raw) values ('not json at all')
+
+  - type: wait
+    time: 1
+
+  # Publish final valid JSON
+  - type: query
+    sql: insert into ex_nats_13(id, value) values (5, 'valid-5')
+
+  - type: wait
+    time: 5
+
+  # Check that only valid messages are received (bad messages are skipped)
+  - type: check
+    target_name: nats-13-batch-error-1
+    expected_result:
+      - [1, valid-1]
+      - [3, valid-3]
+      - [4, valid-4]
+      - [5, valid-5]
+
+  - type: check
+    target_name: nats-13-batch-error-2
+    expected_result:
+      - [1, valid-1]
+      - [3, valid-3]
+      - [4, valid-4]
+      - [5, valid-5]
+
+  - type: query
+    sql: drop stream if exists ex_nats_13
+
+  - type: query
+    sql: drop stream if exists ex_nats_13_raw

@@ -1,4 +1,4 @@
-description: basic write and streaming read for NATS JetStream external stream
+description: basic write and streaming read for NATS JetStream external stream. (p1k1 to only run locally not on CI)
 cluster:
   - p1k1
 steps:
@@ -19,8 +19,7 @@ steps:
         url = 'nats://nats:4222',
         stream_name = 'PROTON_TEST',
         subject = 'proton.test.basic',
-        data_format = 'JSONEachRow',
-        deliver_policy = 'new';
+        data_format = 'JSONEachRow';
 
   - type: wait
     time: 2

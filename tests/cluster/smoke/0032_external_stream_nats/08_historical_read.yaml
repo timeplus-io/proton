@@ -1,0 +1,89 @@
+description: NATS JetStream historical (non-streaming) read via table() function
+cluster:
+  - p1k1
+steps:
+  # Setup: publish some messages first
+  - type: query
+    sql: drop stream if exists ex_nats_08
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_08 (
+        id int32,
+        name string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.historical',
+        data_format = 'JSONEachRow';
+
+  - type: wait
+    time: 2
+
+  # Publish messages
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_08 (id, name) VALUES (10, 'alpha')
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_08 (id, name) VALUES (20, 'beta')
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_08 (id, name) VALUES (30, 'gamma')
+
+  - type: wait
+    time: 2
+
+  # Test 1: Historical read using table() - one-shot query
+  - type: stream
+    name: nats-08-historical-all
+    query: select id, name from table(ex_nats_08)
+    schema:
+      - name: id
+        type: int32
+      - name: name
+        type: string
+
+  - type: check
+    target_name: nats-08-historical-all
+    expected_result:
+      - [10, 'alpha']
+      - [20, 'beta']
+      - [30, 'gamma']
+
+  - type: wait
+    time: 1
+
+  # Verify streaming read still works (receives new messages only)
+  - type: stream
+    name: nats-08-streaming-after-historical
+    query: select id, name from ex_nats_08
+    schema:
+      - name: id
+        type: int32
+      - name: name
+        type: string
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_08 (id, name) VALUES (40, 'delta')
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: nats-08-streaming-after-historical
+    expected_result:
+      - [40, 'delta']
+
+  - type: query
+    sql: drop stream if exists ex_nats_08

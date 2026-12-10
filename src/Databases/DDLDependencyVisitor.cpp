@@ -132,25 +132,58 @@ void DDLDependencyVisitor::visit(const ASTStorage & storage, Data & data)
     {
         ExternalStreamSettings settings;
         settings.loadFromQuery(const_cast<ASTStorage &>(storage), /*throw_on_unknown=*/ false);
-        if (settings.type.value == "timeplus" && hasLocalAddress(settings.hosts, settings.secure))
-        {
-            QualifiedTableName name{settings.db, settings.stream};
-            data.dependencies.emplace(std::move(name));
-        }
+        auto add_dependency = [&](String target_stream, const String & database_hint) {
+            if (target_stream.empty())
+                return;
 
-        /// Push-input external streams write into a target stream, so it must be loaded first.
-        if ((settings.type.value == ExternalStreamTypes::SPLUNK_S2S || settings.type.value == ExternalStreamTypes::SPLUNK_HEC)
-            && !settings.target_stream.value.empty())
-        {
-            if (auto target = QualifiedTableName::tryParseFromString(settings.target_stream.value))
+            if (auto target = QualifiedTableName::tryParseFromString(target_stream))
             {
                 if (target->database.empty())
-                    target->database = data.default_database;
+                    target->database = database_hint.empty() ? data.default_database : database_hint;
                 data.dependencies.emplace(std::move(*target));
+                return;
             }
-            else
+
+            QualifiedTableName name{database_hint.empty() ? data.default_database : database_hint, std::move(target_stream)};
+            data.dependencies.emplace(std::move(name));
+        };
+
+        if (settings.type.value == ExternalStreamTypes::TIMEPLUS && hasLocalAddress(settings.hosts, settings.secure))
+            add_dependency(settings.stream, settings.db);
+
+        if (settings.type.value == ExternalStreamTypes::SYSLOG || settings.type.value == ExternalStreamTypes::NETFLOW)
+        {
+            add_dependency(settings.target_stream.value, {});
+        }
+
+        if (settings.type.value == ExternalStreamTypes::SPLUNK_S2S || settings.type.value == ExternalStreamTypes::SPLUNK_HEC)
+            add_dependency(settings.target_stream.value, {});
+
+        if (settings.type.value == ExternalStreamTypes::OTEL)
+        {
+            for (const auto & target_stream :
+                 {settings.logs_target_stream,
+                  settings.metrics_gauge_target_stream,
+                  settings.metrics_sum_target_stream,
+                  settings.metrics_histogram_target_stream,
+                  settings.metrics_exponential_histogram_target_stream,
+                  settings.metrics_summary_target_stream,
+                  settings.traces_target_stream})
             {
-                data.dependencies.emplace(QualifiedTableName{data.default_database, settings.target_stream.value});
+                if (target_stream.changed)
+                    add_dependency(target_stream.value, {});
+            }
+        }
+
+        if (settings.type.value == ExternalStreamTypes::DATADOG)
+        {
+            for (const auto & target_stream :
+                 {settings.logs_target_stream,
+                  settings.processes_target_stream,
+                  settings.metrics_target_stream})
+            {
+                if (target_stream.changed)
+                    add_dependency(target_stream.value, {});
             }
         }
 

@@ -98,33 +98,30 @@ class ASTStorage;
     M(String, compression_method, "none", "Indicates that whether the HTTP body should be compressed. If the compression is enabled, the HTTP packets sent by the URL engine contain 'Content-Encoding' header to indicate which compression method is used.", 0) \
     M(Bool, use_chunked_encoding, true, "Indicates that whether to use the Chunked Transfer Encoding. If not, INSERT will create new HTTP request for each batch of data", 0)
 
-#define NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
-    M(String, subject, "", "NATS JetStream subject filter for subscribing. Supports wildcards: orders.> or orders.*", 0) \
-    /* `stream_name` is shared with the Microsoft Sentinel settings, which define it once. */ \
-    M(String, consumer_name, "", "Durable consumer name. If empty, auto-generated from the query ID.", 0) \
-    M(Bool, durable, true, "Create a durable consumer. Durable consumers persist across restarts.", 0) \
-    M(String, ack_policy, "explicit", "Ack policy: none (fire-and-forget), all (ack all up to latest), explicit (per-message ack for at-least-once)", 0) \
-    M(String, deliver_policy, "all", "Deliver policy: all, last, new, by_start_sequence, by_start_time", 0) \
-    M(UInt64, max_ack_pending, 1024, "Maximum number of outstanding acks before the server pauses delivery", 0) \
-    M(UInt64, batch_size, 256, "Number of messages to fetch per pull request", 0) \
-    M(UInt64, fetch_timeout_ms, 5000, "Timeout in milliseconds for each pull fetch request", 0) \
-    M(Milliseconds, nats_stall_timeout_ms, 60 * 1000, "Time in milliseconds without progress before the consumer subscription is considered stalled and recreated. Set to 0 to disable.", 0) \
-    M(String, nats_username, "", "NATS username for user/password authentication", 0) \
-    M(String, nats_password, "", "NATS password for user/password authentication", 0) \
-    M(String, nats_token, "", "NATS auth token for token-based authentication", 0) \
-    M(String, nats_nkey_seed, "", "NATS NKey seed for NKey-based authentication", 0) \
-    M(String, nats_creds_file, "", "Path to NATS credentials file for decentralized JWT authentication", 0) \
-    M(Bool, nats_tls, false, "Enable TLS. Auto-detected if URL starts with tls:// or nats+tls://", 0) \
-    M(String, nats_ca_file, "", "Path to TLS CA certificate file for server verification", 0) \
-    M(String, nats_cert_file, "", "Path to TLS client certificate for mTLS authentication", 0) \
-    M(String, nats_key_file, "", "Path to TLS client private key for mTLS authentication", 0) \
-    M(UInt64, reconnect_wait_ms, 2000, "Wait time in milliseconds between reconnect attempts", 0) \
-    M(Int64, max_reconnects, 60, "Maximum number of reconnect attempts. Set to -1 for unlimited.", 0) \
-    M(UInt64, start_sequence, 0, "Start sequence for deliver_policy=by_start_sequence", 0) \
-    M(String, start_time, "", "Start time (Unix timestamp in nanoseconds) for deliver_policy=by_start_time", 0)
+#define SPLUNK_S2S_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(UInt64, tcp_port, 9997, "TCP listening port", 0) \
+    M(String, listen_host, "0.0.0.0", "Listen host.", 0) \
+    M(String, version, "v4", "S2S version", 0) \
+    M(String, event_breaker, "", "Event breaker which is used to break the unbroken events (usually from universal forwarder). By default, system defined rule will be used", 0) \
+    M(UInt64, event_breaker_buffer_timeout_ms, 2000, "Timeout in milliseconds Event Breaker will wait for new data to be sent to a specific channel, before sending out to the target stream", 0) \
+    M(UInt64, force_break_event_size, 4096, "Force break out an event when reaching this threshold even when there is no event breaker / delimiter shows up", 0) \
+    M(UInt64, batch_size, 1000, "Size of batching events before committing to the target stream", 0) \
+    M(UInt64, batch_timeout_ms, 500, "Timeout in milliseconds before committing to the target stream", 0) \
+    M(String, target_stream, "", "The target Timeplus Stream to hold the incoming S2S data", 0) \
+    M(String, tokens, "", "S2S tokens separated by ';' for authentication during handshake", 0) \
+    M(Bool, drop_control_fields, true, "If dropping the control fields when parsing S2S wire packets", 0) \
+    M(Bool, extract_metrics, false, "If extracting metrics when parsing S2S wire packets", 0) \
+    M(Bool, use_forwarder_timezone, false, "If using forwarder timezone when dealing with event timestamp", 0) \
+    M(UInt64, max_channels, 1000, "Max outstanding S2S channels", 0) \
+    M(UInt64, channel_idle_timeout_ms, 600000, "When a channel's idleness reaches this duration, it will be garbaged collected", 0) \
+    M(UInt64, max_tcp_connections, 100, "Max TCP Connection", 0) \
+    M(UInt64, send_timeout, 300, "Timeout in seconds for sending S2S packets back to Splunk forwarders etc", 0) \
+    M(UInt64, receive_timeout, 300, "Timeout in seconds for receiving S2S packets from Splunk forwarder etc", 0) \
+    M(UInt64, idle_connection_timeout, 3600, "Timeout in seconds for receiving S2S packets from Splunk forwarder etc", 0) \
+    M(UInt64, receive_buffer_size, 67108864, "Read buffer size in bytes to receive incoming S2S packets from Splunk forwarder", 0)
 
-/// Shared SSL/TLS server settings for HTTPS support.
-/// Used by the TCP server based external stream inputs, such as Syslog and Splunk HEC.
+/// Shared SSL/TLS server settings for HTTPS support
+/// Used by Syslog, SplunkHEC and other TCP server-based external streams
 #define SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
     M(String, ssl_cert_file, "", "Path to TLS certificate file (PEM format)", 0) \
     M(String, ssl_key_file, "", "Path to TLS private key file (PEM format)", 0) \
@@ -137,37 +134,48 @@ class ASTStorage;
     M(String, ssl_min_tls_version, "", "Minimum TLS version to accept (for example TLS1.2)", 0) \
     M(String, ssl_max_tls_version, "", "Maximum TLS version to accept (for example TLS1.3)", 0)
 
-/// Settings shared by the external stream inputs that start a TCP listener.
-#define SERVER_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
-    M(UInt64, tcp_port, 9997, "TCP listening port", 0) \
-    M(String, listen_host, "0.0.0.0", "Listen host.", 0) \
-    M(String, target_stream, "", "The target Timeplus Stream to hold the incoming data", 0) \
-    M(UInt64, max_tcp_connections, 100, "Max TCP Connection", 0) \
-    M(UInt64, send_timeout, 300, "Timeout in seconds for sending packets back to the client", 0) \
-    M(UInt64, receive_timeout, 300, "Timeout in seconds for receiving packets from the client", 0)
-
-/// Splunk S2S settings which are not shared with the other TCP server based inputs.
-/// tcp_port, listen_host, target_stream, max_tcp_connections, send_timeout and receive_timeout
-/// come from SERVER_INPUT_EXTERNAL_STREAM_SETTINGS.
-/// `batch_size` is shared with the NATS JetStream settings, which define it once.
-#define SPLUNK_S2S_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
-    M(String, version, "v4", "S2S version", 0) \
-    M(String, event_breaker, "", "Event breaker which is used to break the unbroken events (usually from universal forwarder). By default, system defined rule will be used", 0) \
-    M(UInt64, event_breaker_buffer_timeout_ms, 2000, "Timeout in milliseconds Event Breaker will wait for new data to be sent to a specific channel, before sending out to the target stream", 0) \
-    M(UInt64, force_break_event_size, 4096, "Force break out an event when reaching this threshold even when there is no event breaker / delimiter shows up", 0) \
-    M(UInt64, batch_timeout_ms, 500, "Timeout in milliseconds before committing to the target stream", 0) \
-    M(String, tokens, "", "S2S tokens separated by ';' for authentication during handshake", 0) \
-    M(Bool, drop_control_fields, true, "If dropping the control fields when parsing S2S wire packets", 0) \
-    M(Bool, extract_metrics, false, "If extracting metrics when parsing S2S wire packets", 0) \
-    M(Bool, use_forwarder_timezone, false, "If using forwarder timezone when dealing with event timestamp", 0) \
-    M(UInt64, max_channels, 1000, "Max outstanding S2S channels", 0) \
-    M(UInt64, channel_idle_timeout_ms, 600000, "When a channel's idleness reaches this duration, it will be garbaged collected", 0) \
-    M(UInt64, idle_connection_timeout, 3600, "Timeout in seconds for receiving S2S packets from Splunk forwarder etc", 0) \
-    M(UInt64, receive_buffer_size, 67108864, "Read buffer size in bytes to receive incoming S2S packets from Splunk forwarder", 0)
-
 #define SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, token_type, "", "Authentication token type. (Splunk, Bearer)", 0) \
     M(String, token, "", "Authentication token value. For input, if not specified, external stream UUID is used as HEC token.", 0)
+
+/// Syslog external stream settings for receiving syslog messages over UDP/TCP
+/// Supports RFC 3164 (BSD syslog) and RFC 5424 (modern syslog) message formats
+#define SYSLOG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(UInt64, udp_port, 0, "UDP listening port for syslog (0 = disabled)", 0) \
+    M(String, default_timezone, "Local", "Default timezone for timestamps without timezone info", 0) \
+    M(Bool, single_msg_per_udp, false, "Treat each UDP packet as a single complete message (off = split newline-delimited events)", 0) \
+    M(Bool, allow_nonstandard_appname, false, "Allow non-standard app names (hyphens) in RFC3164 TAG", 0) \
+    M(String, fields_to_keep, "", "Comma-separated list of fields to keep (empty = all)", 0) \
+    M(String, fields_to_drop, "", "Comma-separated list of fields to drop", 0) \
+    M(UInt64, stats_interval_ms, 60000, "Interval in milliseconds for periodic syslog stats logging (0 = disabled)", 0) \
+    M(UInt64, max_connections_per_ip, 100, "Maximum TCP connections from a single IP address (0 = unlimited)", 0) \
+    M(UInt64, tcp_max_lifespan, 0, "Maximum TCP connection lifespan in seconds regardless of activity (0 = disabled)", 0) \
+    M(UInt64, udp_buffer_size, 4194304, "UDP SO_RCVBUF size in bytes (4MB default, requires OS net.core.rmem_max tuning)", 0) \
+    M(UInt64, buffer_size_limit, 1000, "Max events to buffer when downstream is blocking", 0) \
+    M(UInt64, max_buffer_retries, 3, "Max retry attempts per buffered message before drop", 0) \
+    M(UInt64, buffer_backoff_ms, 10, "Initial backoff in milliseconds when downstream is blocked", 0) \
+    M(UInt64, buffer_backoff_max_ms, 1000, "Max backoff in milliseconds when downstream is blocked", 0) \
+    M(UInt64, max_message_size, 16384, "Maximum syslog message size in bytes", 0) \
+    M(UInt64, max_batch_pending, 10000, "Maximum pending messages in batch buffer before dropping (memory protection)", 0) \
+    M(String, ip_allowlist_regex, ".*", "Regex pattern for allowed source IP addresses", 0) \
+    M(String, ip_denylist_regex, "", "Regex pattern for denied source IP addresses", 0)
+
+/// OpenTelemetry also uses:
+/// - tcp_port
+/// - listen_host
+/// - ssl_cert_file
+/// - ssl_key_file
+/// - ssl_require_client_auth
+/// - ssl_ca_cert_file
+#define OPEN_TELEMETRY_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, protocol, "grpc", "Transport protocol for telemetry data ingestion. Valid values: 'grpc' or 'http'", 0) \
+    M(String, logs_target_stream, "", "The target Timeplus Stream to hold the incoming Otel logs", 0) \
+    M(String, metrics_gauge_target_stream, "", "The target Timeplus Stream to hold the incoming Otel gauge metrics", 0) \
+    M(String, metrics_sum_target_stream, "", "The target Timeplus Stream to hold the incoming Otel sum metrics", 0) \
+    M(String, metrics_histogram_target_stream, "", "The target Timeplus Stream to hold the incoming Otel histogram metrics", 0) \
+    M(String, metrics_exponential_histogram_target_stream, "", "Target stream for Otel exponential histogram metrics", 0) \
+    M(String, metrics_summary_target_stream, "", "The target Timeplus Stream to hold the incoming Otel summary metrics", 0) \
+    M(String, traces_target_stream, "", "The target Timeplus Stream to hold the incoming Otel traces", 0)
 
 #define MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, data_collection_endpoint, "", "Data collection endpoint (DCE) url", 0) \
@@ -178,11 +186,42 @@ class ASTStorage;
     M(String, client_id, "", "Client ID for the Azure application", 0) \
     M(String, scope, "https://monitor.azure.com/.default", "Scope to pass in the OAuth request", 0)
 
+#define NETFLOW_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(Bool, enable_v5, true, "Enable NetFlow v5 support", 0) \
+    M(Bool, enable_v9, true, "Enable NetFlow v9 support", 0) \
+    M(Bool, enable_ipfix, true, "Enable IPFIX (v10) support", 0) \
+    M(UInt64, template_cache_minutes, 30, "Template cache duration in minutes for v9/IPFIX", 0) \
+    M(UInt64, template_cache_max_entries, 10000, "Max cached v9/IPFIX templates across all exporters, oldest evicted; must be > 0", 0) \
+    M(UInt64, template_cache_max_entries_per_exporter, 1000, "Max cached v9/IPFIX templates per exporter IP (0 = unlimited)", 0) \
+    M(Bool, emit_raw, false, "Include raw packet bytes in __netflowRaw field for passthrough", 0)
+
+#define DATADOG_AGENT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, metrics_target_stream, "", "The target stream name of Timeplus Stream to hold the incoming metric data of Datadog agent", 0) \
+    M(String, processes_target_stream, "", "The target stream name of Timeplus Stream to hold the incoming process metric data of Datadog agent", 0)
+    
+/// NATS JetStream also uses:
+/// M(String, stream_name, "", "JetStream stream name. The stream must already exist on the NATS server.", 0)
+/// M(Milliseconds, consumer_stall_timeout_ms, 60 * 1000, "Time in milliseconds without progress before the consumer subscription is considered stalled and recreated. Set to 0 to disable.", 0)
+/// M(String, username, "", "NATS username for user/password authentication", 0)
+/// M(String, password, "", "NATS password for user/password authentication", 0)
+/// M(String, token, "", "NATS auth token for token-based authentication", 0)
+/// - ssl_ca_cert_file
+/// - secure
+/// - ssl_cert_file
+/// - ssl_key_file
+#define NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    M(String, subject, "", "NATS JetStream subject filter for subscribing. Supports wildcards: orders.> or orders.*", 0) \
+    M(String, nats_nkey, "", "NATS NKey for authentication", 0) \
+    M(String, nats_nkey_seed, "", "NATS NKey seed", 0) \
+    M(String, nats_nkey_seed_file, "", "Path to NATS NKey seed file", 0) \
+    M(String, nats_jwt, "", "NATS user JWT for authentication", 0) \
+    M(String, nats_creds_file, "", "Path to NATS credentials file for JWT authentication", 0)
+
 #define ALL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, type, "", "External stream type", 0) \
     M(String, config_file, "", "External stream configuration file path", 0) \
     M(String, named_collection, "", "External stream named collection configuration", 0) \
-    M(Bool, local, false, "In a distributed env, local=true means it is a stream which is local to that node only and is not visible to other nodes in the cluster", 0) \
+    M(Bool, local, false, "Stream is local to this node only, not visible to other cluster nodes", 0) \
     M(String, read_function_name, "", "Python external stream entrypoint name, defaults to stream name", 0) \
     M(String, write_function_name, "", "Python external stream sink function name, defaults to read_function_name", 0) \
     M(String, init_function_name, "", "Python external stream initialization hook name, called once before read/write processing", 0) \
@@ -190,17 +229,20 @@ class ASTStorage;
     M(String, deinit_function_name, "", "Python external stream cleanup hook name, called once after read/write processing", 0) \
     M(String, flush_function_name, "", "Python sink flush hook, called on checkpoints and before cleanup", 0) \
     M(String, mode, "", "Python external stream execution mode: 'auto', 'streaming', or 'batch' (empty defaults to auto)", 0) \
+    SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
     KAFKA_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     LOG_FILE_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     TIMEPLUS_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     PULSAR_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     ICEBERG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     HTTP_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
-    SHARED_SSL_SERVER_SETTINGS(M, ALIAS) \
-    SERVER_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SPLUNK_S2S_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     SPLUNK_HEC_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    SYSLOG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    OPEN_TELEMETRY_INPUT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     MICROSOFT_SENTINEL_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    DATADOG_AGENT_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
+    NETFLOW_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     NATS_JETSTREAM_EXTERNAL_STREAM_SETTINGS(M, ALIAS)
 
 #define LIST_OF_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \

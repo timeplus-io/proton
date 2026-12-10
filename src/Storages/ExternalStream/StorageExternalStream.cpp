@@ -1,4 +1,3 @@
-#include <memory>
 #include <Storages/ExternalStream/StorageExternalStream.h>
 
 #include <DataTypes/DataTypeDateTime64.h>
@@ -18,6 +17,7 @@
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ExternalStream/Azure/Sentinel.h>
+#include <Storages/ExternalStream/Datadog/DatadogAgent.h>
 #include <Storages/ExternalStream/Elastic/ElasticHTTP.h>
 #include <Storages/ExternalStream/ExternalStreamSettings.h>
 #include <Storages/ExternalStream/ExternalStreamTypes.h>
@@ -25,10 +25,12 @@
 #include <Storages/ExternalStream/Iceberg/Iceberg.h>
 #include <Storages/ExternalStream/Kafka/Kafka.h>
 #include <Storages/ExternalStream/Log/FileLog.h>
-#include <Storages/ExternalStream/Pulsar/Pulsar.h>
-#if USE_NATSIO
-#include <Storages/ExternalStream/NATSJetstream/NATSJetstream.h>
+#include <Storages/ExternalStream/NATSJetStream/NATSJetStream.h>
+#include <Storages/ExternalStream/Netflow/Netflow.h>
+#if USE_GRPC
+#include <Storages/ExternalStream/OpenTelemetry/OpenTelemetry.h>
 #endif
+#include <Storages/ExternalStream/Pulsar/Pulsar.h>
 #if USE_PYTHON_UDF
 #include <Storages/ExternalStream/Python/StoragePythonTable.h>
 #endif
@@ -36,6 +38,7 @@
 #include <Storages/ExternalStream/Splunk/SplunkHECOutput.h>
 #include <Storages/ExternalStream/Splunk/SplunkS2S.h>
 #include <Storages/ExternalStream/StorageExternalStreamImpl.h>
+#include <Storages/ExternalStream/Syslog/Syslog.h>
 #include <Storages/ExternalStream/Timeplus/Timeplus.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -50,11 +53,13 @@
 #include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/KeyFileHandler.h>
 #include <Poco/Net/SSLManager.h>
-
-#include <string>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Common/re2.h>
+
+#include <memory>
+#include <string>
+
 
 namespace DB
 {
@@ -114,7 +119,7 @@ StoragePtr createExternalStream(
     if (type.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External stream type is required in settings");
 
-    if (type == StreamTypes::KAFKA || type == StreamTypes::REDPANDA)
+    if (type == ExternalStreamTypes::KAFKA || type == ExternalStreamTypes::REDPANDA)
         return std::make_unique<ExternalStream::Kafka>(
             std::move(storage_id),
             std::move(storage_metadata),
@@ -124,15 +129,15 @@ StoragePtr createExternalStream(
             std::move(external_stream_counter),
             std::move(context));
 
-    if (type == StreamTypes::TIMEPLUS)
+    if (type == ExternalStreamTypes::TIMEPLUS)
         return std::make_unique<ExternalStream::Timeplus>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
-    if (type == StreamTypes::LOG && context->getSettingsRef()._tp_enable_log_stream_expr.value)
+    if (type == ExternalStreamTypes::LOG && context->getSettingsRef()._tp_enable_log_stream_expr.value)
         return std::make_unique<FileLog>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), std::move(context));
 
-    if (type == StreamTypes::HTTP)
+    if (type == ExternalStreamTypes::HTTP)
         return std::make_unique<ExternalStream::HTTP>(
             std::move(storage_id),
             std::move(storage_metadata),
@@ -141,9 +146,68 @@ StoragePtr createExternalStream(
             attach,
             std::move(context));
 
+#if USE_PULSAR
+    if (type == ExternalStreamTypes::PULSAR)
+        return std::make_unique<ExternalStream::Pulsar>(
+            std::move(storage_id),
+            std::move(storage_metadata),
+            std::move(external_stream_settings),
+            attach,
+            std::move(external_stream_counter),
+            std::move(context));
+#else
+    if (type == ExternalStreamTypes::PULSAR)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Pulsar external stream is disabled, rebuild with USE_PULSAR");
+#endif
+
+#if USE_AWS_S3 && USE_AVRO && USE_PARQUET
+    if (type == ExternalStreamTypes::ICEBERG)
+        return std::make_unique<ExternalStream::Iceberg>(
+            std::move(storage_id),
+            std::move(storage_metadata),
+            std::move(external_stream_settings),
+            std::move(external_stream_counter),
+            std::move(context));
+#else
+    if (type == ExternalStreamTypes::ICEBERG)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Iceberg external stream is disabled, rebuild with USE_AWS_S3 && USE_AVRO && USE_PARQUET");
+#endif
+
+    if (type == ExternalStreamTypes::SPLUNK_S2S)
+        return std::make_unique<ExternalStream::SplunkS2S>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::DATADOG)
+        return std::make_unique<ExternalStream::DatadogAgent>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::SPLUNK_HEC)
+        return std::make_unique<ExternalStream::SplunkHEC>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
     if (type == ExternalStreamTypes::SPLUNK_HEC_OUTPUT)
         return std::make_unique<ExternalStream::SplunkHECOutput>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::SYSLOG)
+        return std::make_unique<ExternalStream::Syslog>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::NETFLOW)
+        return std::make_unique<ExternalStream::Netflow>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+
+    if (type == ExternalStreamTypes::OTEL)
+    {
+#if USE_GRPC
+        return std::make_unique<ExternalStream::OpenTelemetry>(
+            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "OpenTelemetry external stream is disabled, rebuild with USE_GRPC");
+#endif
+    }
 
     if (type == ExternalStreamTypes::MICROSOFT_SENTINEL)
         return std::make_unique<ExternalStream::MicrosoftSentinel>(
@@ -153,57 +217,20 @@ StoragePtr createExternalStream(
         return std::make_unique<ExternalStream::ElasticHTTP>(
             std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
 
-    if (type == ExternalStreamTypes::SPLUNK_S2S)
-        return std::make_unique<ExternalStream::SplunkS2S>(
-            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
-
-    if (type == ExternalStreamTypes::SPLUNK_HEC)
-        return std::make_unique<ExternalStream::SplunkHEC>(
-            std::move(storage_id), std::move(storage_metadata), std::move(external_stream_settings), attach, std::move(context));
-
-#if USE_PULSAR
-    if (type == StreamTypes::PULSAR)
-        return std::make_unique<ExternalStream::Pulsar>(
-            std::move(storage_id),
-            std::move(storage_metadata),
-            std::move(external_stream_settings),
-            attach,
-            std::move(external_stream_counter),
-            std::move(context));
-#else
-    if (type == StreamTypes::PULSAR)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Pulsar external stream is disabled, rebuild with USE_PULSAR");
-#endif
-
-#if USE_AWS_S3 && USE_AVRO && USE_PARQUET
-    if (type == StreamTypes::ICEBERG)
-        return std::make_unique<ExternalStream::Iceberg>(
-            std::move(storage_id),
-            std::move(storage_metadata),
-            std::move(external_stream_settings),
-            std::move(external_stream_counter),
-            std::move(context));
-#else
-    if (type == StreamTypes::ICEBERG)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Iceberg external stream is disabled, rebuild with USE_AWS_S3 && USE_AVRO && USE_PARQUET");
-#endif
-
 #if USE_NATSIO
-    if (type == StreamTypes::NATS_JETSTREAM)
-        return std::make_unique<ExternalStream::NATSJetstream>(
+    if (type == ExternalStreamTypes::NATS_JETSTREAM)
+        return std::make_unique<ExternalStream::NATSJetStream>(
             std::move(storage_id),
             std::move(storage_metadata),
             std::move(external_stream_settings),
-            attach,
             std::move(external_stream_counter),
             std::move(context));
 #else
-    if (type == StreamTypes::NATS_JETSTREAM)
+    if (type == ExternalStreamTypes::NATS_JETSTREAM)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                         "NATS JetStream external stream is disabled, rebuild with USE_NATSIO");
 #endif
+
 #if USE_PYTHON_UDF
     if (type == ExternalStreamTypes::PYTHON)
     {
@@ -265,10 +292,11 @@ StoragePtr createExternalStream(
     if (type == ExternalStreamTypes::PYTHON)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Python external stream is disabled, rebuild with USE_PYTHON_UDF");
 #endif
+
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unknown external stream type: {}", type);
 }
 
-void checkLicense(const ContextPtr & /* context */)
+void checkLicense(const ContextPtr &)
 {
     /// OSS builds do not have a license manager, so external streams are always enabled.
 }
@@ -344,13 +372,16 @@ ColumnsDescription StorageExternalStream::initColumnsDescription(
 
     const auto & stream_type = external_stream_settings.type.value;
     /// Return empty columns for streams allowing empty columns list
-    if (stream_type == StreamTypes::TIMEPLUS || stream_type == ExternalStreamTypes::ELASTIC
-        || stream_type == ExternalStreamTypes::SPLUNK_HEC || stream_type == ExternalStreamTypes::SPLUNK_S2S)
+    if (stream_type == ExternalStreamTypes::TIMEPLUS || stream_type == ExternalStreamTypes::SPLUNK_HEC
+        || stream_type == ExternalStreamTypes::SPLUNK_S2S || stream_type == ExternalStreamTypes::SYSLOG
+        || stream_type == ExternalStreamTypes::NETFLOW || stream_type == ExternalStreamTypes::OTEL
+        || stream_type == ExternalStreamTypes::ELASTIC || stream_type == ExternalStreamTypes::DATADOG)
         return columns;
 
     /// Try to infer columns from the format external schema
-    if (stream_type == StreamTypes::KAFKA || stream_type == StreamTypes::REDPANDA || stream_type == StreamTypes::PULSAR
-        || stream_type == StreamTypes::NATS_JETSTREAM)
+    if (stream_type == ExternalStreamTypes::KAFKA || stream_type == ExternalStreamTypes::REDPANDA
+        || stream_type == ExternalStreamTypes::PULSAR
+        || stream_type == ExternalStreamTypes::NATS_JETSTREAM)
     {
         if (external_stream_settings.data_format.value.empty())
             throw Exception(
@@ -461,7 +492,11 @@ void StorageExternalStream::checkAlterIsPossible(const AlterCommands & commands,
     for (const auto & command : commands)
     {
         if (!command.isCommentAlter() && !command.isSettingsAlter())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter command '{}' is not supported by external stream");
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Alter command '{}' is not supported by external stream, only MODIFY SETTING and MODIFY COMMENT are supported. To "
+                "change columns, drop and recreate the external stream",
+                command.typeString());
 
         if (command.isSettingsAlter())
             alter_settings = true;
@@ -490,7 +525,7 @@ void StorageExternalStream::checkAlterSettingsIsPossible(const AlterCommands & c
         throw Exception(ErrorCodes::UNSUPPORTED, "Alter external stream type is not supported");
 
     if (auto impl = std::dynamic_pointer_cast<StorageExternalStreamImpl>(external_stream))
-        impl->validateSettings(new_settings, /*change_settings*/true, context_);
+        impl->validateSettings(new_settings, /*change_settings=*/true, context_);
 }
 
 void StorageExternalStream::alter(const AlterCommands & params, ContextPtr context_, AlterLockHolder &)

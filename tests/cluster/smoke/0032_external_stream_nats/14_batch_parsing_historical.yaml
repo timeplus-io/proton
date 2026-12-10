@@ -1,0 +1,80 @@
+tags:
+  - batch parsing
+  - historical read
+
+description: |
+  Test NATS JetStream batch parsing with historical (non-streaming) read.
+  When query is non-streaming (e.g. SELECT FROM table(stream)), batch parsing
+  should still work correctly for reading existing messages.
+  Steps:
+    1.Create external stream with JSONEachRow format
+    2.Publish multiple JSON messages first
+    3.Query with parse_messages_in_batch=1 in historical mode
+    4.Verify all existing messages are read correctly
+
+cluster:
+  - p1k1
+
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_14
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_14 (
+        id int32,
+        value string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.batch_historical',
+        data_format = 'JSONEachRow',
+        batch_size = 10;
+
+  - type: wait
+    time: 2
+
+  # Publish messages first (before starting query)
+  - type: query
+    sql: insert into ex_nats_14(id, value) values (1, 'hist-1'), (2, 'hist-2'), (3, 'hist-3')
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: insert into ex_nats_14(id, value) values (4, 'hist-4'), (5, 'hist-5')
+
+  - type: wait
+    time: 2
+
+  # Historical read with batch parsing - use table() for historical query
+  - type: query
+    name: nats-14-historical-batch
+    sql: select id, value from table(ex_nats_14) order by id settings seek_to='earliest', parse_messages_in_batch=1, record_consume_batch_count=10;
+    expected_result:
+      - [1, hist-1]
+      - [2, hist-2]
+      - [3, hist-3]
+      - [4, hist-4]
+      - [5, hist-5]
+
+  - type: wait
+    time: 1
+
+  # Historical read with batch parsing and virtual columns
+  - type: query
+    name: nats-14-historical-vcols
+    sql: select id, value, _nats_subject from table(ex_nats_14) order by id settings seek_to='earliest', parse_messages_in_batch=1, record_consume_batch_count=10;
+    expected_result:
+      - [1, hist-1, 'proton.test.batch.historical']
+      - [2, hist-2, 'proton.test.batch.historical']
+      - [3, hist-3, 'proton.test.batch.historical']
+      - [4, hist-4, 'proton.test.batch.historical']
+      - [5, hist-5, 'proton.test.batch.historical']
+
+  - type: query
+    sql: drop stream if exists ex_nats_14

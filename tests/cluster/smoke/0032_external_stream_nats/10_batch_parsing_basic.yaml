@@ -1,0 +1,115 @@
+tags:
+  - batch parsing
+
+description: |
+  Test NATS JetStream external stream with batch parsing.
+  Steps:
+    1.Create external stream with JSONEachRow format
+    2.Query with parse_messages_in_batch=1 and various batch sizes
+    3.Publish multiple JSON messages
+    4.Verify all messages received correctly with batch parsing
+
+cluster:
+  - p1k1
+
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_10
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_10 (
+        id int32,
+        value string
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.batch_parse',
+        data_format = 'JSONEachRow',
+        batch_size = 10;
+
+  - type: wait
+    time: 2
+
+  # Test 1: batch parsing with small batch count
+  - type: stream
+    name: nats-10-batch-1
+    query: select id, value from ex_nats_10 settings parse_messages_in_batch=1, record_consume_batch_count=3;
+    schema:
+      - name: id
+        type: int32
+      - name: value
+        type: string
+
+  # Test 2: batch parsing with larger batch count
+  - type: stream
+    name: nats-10-batch-2
+    query: select id, value from ex_nats_10 settings parse_messages_in_batch=1, record_consume_batch_count=10;
+    schema:
+      - name: id
+        type: int32
+      - name: value
+        type: string
+
+  - type: wait
+    time: 2
+
+  # Insert messages in batches to test batch parsing
+  - type: query
+    sql: insert into ex_nats_10(id, value) values (1, 'a'), (2, 'b'), (3, 'c');
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: insert into ex_nats_10(id, value) values (4, 'd'), (5, 'e'), (6, 'f'), (7, 'g'), (8, 'h');
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: insert into ex_nats_10(id, value) values (9, 'i'), (10, 'j'), (11, 'k'), (12, 'l'), (13, 'm');
+
+  - type: wait
+    time: 5
+
+  - type: check
+    target_name: nats-10-batch-1
+    expected_result:
+      - [1, a]
+      - [2, b]
+      - [3, c]
+      - [4, d]
+      - [5, e]
+      - [6, f]
+      - [7, g]
+      - [8, h]
+      - [9, i]
+      - [10, j]
+      - [11, k]
+      - [12, l]
+      - [13, m]
+
+  - type: check
+    target_name: nats-10-batch-2
+    expected_result:
+      - [1, a]
+      - [2, b]
+      - [3, c]
+      - [4, d]
+      - [5, e]
+      - [6, f]
+      - [7, g]
+      - [8, h]
+      - [9, i]
+      - [10, j]
+      - [11, k]
+      - [12, l]
+      - [13, m]
+
+  - type: query
+    sql: drop stream if exists ex_nats_10

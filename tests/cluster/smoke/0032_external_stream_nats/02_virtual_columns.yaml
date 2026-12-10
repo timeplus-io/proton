@@ -1,0 +1,89 @@
+description: check virtual columns of NATS JetStream external stream
+cluster:
+  - p1k1
+steps:
+  - type: query
+    sql: drop stream if exists ex_nats_02
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE EXTERNAL STREAM ex_nats_02 (
+        data string,
+        _nats_subject string,
+        _tp_message_headers map(string, string)
+      )
+      SETTINGS type = 'nats_jetstream',
+        url = 'nats://nats:4222',
+        stream_name = 'PROTON_TEST',
+        subject = 'proton.test.*',
+        data_format = 'RawBLOB';
+
+  - type: wait
+    time: 2
+
+  - type: stream
+    name: nats-02-vcols
+    query: >
+      select
+        to_type_name(_tp_sn) as sn_type,
+        to_type_name(_tp_time) as tp_time_type,
+        to_type_name(_tp_append_time) as append_time_type,
+        to_type_name(_tp_process_time) as process_time_type,
+        to_type_name(_nats_subject) as nats_subject_type,
+        to_type_name(_tp_message_headers) as msg_headers_type,
+        _nats_subject,
+        data
+      from ex_nats_02
+    schema:
+      - name: sn_type
+        type: string
+      - name: tp_time_type
+        type: string
+      - name: append_time_type
+        type: string
+      - name: process_time_type
+        type: string
+      - name: nats_subject_type
+        type: string
+      - name: msg_headers_type
+        type: string
+      - name: _nats_subject
+        type: string
+      - name: data
+        type: string
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: |
+      INSERT INTO ex_nats_02 (data, _nats_subject, _tp_message_headers) VALUES ('test-vcols-1', 'proton.test.s1', {}) ('test-vcols-2', 'proton.test.s2', {'key': 'value'});
+
+  - type: wait
+    time: 3
+
+  - type: check
+    target_name: nats-02-vcols
+    expected_result:
+      - - int64
+        - datetime64(3, 'UTC')
+        - datetime64(3, 'UTC')
+        - datetime64(3, 'UTC')
+        - string
+        - map(string, string)
+        - proton.test.s1
+        - test-vcols-1
+      - - int64
+        - datetime64(3, 'UTC')
+        - datetime64(3, 'UTC')
+        - datetime64(3, 'UTC')
+        - string
+        - map(string, string)
+        - proton.test.s2
+        - test-vcols-2
+
+  - type: query
+    sql: drop stream if exists ex_nats_02
