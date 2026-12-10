@@ -86,7 +86,6 @@ private:
 
     std::vector<Int64> getOffsets(const SeekToInfoPtr & seek_to_info, const std::vector<uint64_t> & shards_to_query) const;
 
-
     Pipe read(
         const Names & /*column_names*/,
         const StorageSnapshotPtr & /*storage_snapshot*/,

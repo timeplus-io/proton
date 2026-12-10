@@ -1182,6 +1182,7 @@ void KafkaSource::parserThreadFunction(ThreadGroupPtr thread_group, size_t unit_
                         LOG_WARNING(
                             logger,
                             "Batch parsing result row count is different than message count while virtual columns are required. Disabled the batch parsing.");
+                        unit.format_batch_executor->getResultColumns();
                         unit.format_batch_executor = nullptr;
                     }
                 }
