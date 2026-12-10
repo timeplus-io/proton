@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <Core/BaseSettings.h>
 
 
@@ -107,6 +106,8 @@ namespace DB
     M(UInt64, http_connections_store_limit, 1000, "Connections above this limit reset after use. Set to 0 to turn connection cache off. The limit applies to the http connections which do not belong to any disk or storage.", 0) \
     M(UInt64, http_connections_hard_limit, 5000, "Exception is thrown at a creation attempt when this limit is reached. Set to 0 to turn off hard limitation. The limit applies to the http connections which do not belong to any disk or storage.", 0) \
     \
+    M(UInt64, max_http_request_body_size, 256 * 1024 * 1024, "Maximum size in bytes of the decompressed body of an HTTP request. Larger requests are rejected with HTTP 413. Zero means unlimited.", 0) \
+    \
     M(UInt64, bg_reconnect_mysql_dict_interval, 1000, "Interval in milliseconds for reconnection attempts of failed MySQL and Postgres dictionaries having `background_reconnect` enabled.", 0) \
     M(UInt64, memory_worker_period_ms, 0, "Tick period of background memory worker which corrects memory tracker memory usages and cleans up unused pages during higher memory usage. If set to 0, default value will be used depending on the memory usage source", 0) \
     M(Double, memory_worker_purge_dirty_pages_threshold_ratio, 0.2, "The threshold ratio for jemalloc dirty pages relative to the memory available to the server. When dirty pages size exceeds this ratio, the background memory worker forces purging of dirty pages. If set to 0, forced purging based on dirty pages ratio is disabled.", 0) \
@@ -122,5 +123,4 @@ struct ServerSettings : public BaseSettings<ServerSettingsTraits>
 {
     void loadSettingsFromConfig(const Poco::Util::AbstractConfiguration & config);
 };
-
 }
