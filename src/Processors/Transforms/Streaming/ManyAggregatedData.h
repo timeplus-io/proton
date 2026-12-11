@@ -24,6 +24,8 @@ SERDE struct ManyAggregatedData
     std::vector<AggregatingTransform *> aggregating_transforms;
 
     /// A optimization is used for emit updates/changelog only
+    /// Shared so that every variant caches its keys, set only while holding all `variants_mutexes`
+    bool keys_cache_enabled = false;
     std::vector<KeyColumns> processed_keys_columns;
 
     std::vector<std::unique_ptr<std::timed_mutex>> variants_mutexes;
