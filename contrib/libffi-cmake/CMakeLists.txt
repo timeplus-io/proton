@@ -31,6 +31,18 @@ else ()
     message (FATAL_ERROR "Cannot determine target. Please consult ${CMAKE_CURRENT_SOURCE_DIR}/configure.ac and add your platform to this CMake file.")
 endif ()
 
+# libffi's src/aarch64/internal.h gates its arm64e pointer-authentication asm
+# on `defined(HAVE_ARM64E_PTRAUTH)`. fficonfig.h.in used to emit
+# `#define HAVE_ARM64E_PTRAUTH 0`, which still satisfies defined() and made
+# Linux aarch64 compile PAC instructions (pacib/blraaz/...) with
+# -march=armv8-a+crc, failing the assembler. Only define it where the arm64e
+# ABI actually applies: Darwin arm64. Linux aarch64 takes the no-PAC path,
+# matching upstream libffi's configure.ac (HAVE_ARM64E_PTRAUTH is set only
+# when __has_feature(ptrauth_calls)).
+if ("${TARGET}" STREQUAL "ARM64" AND OS_DARWIN)
+    set (HAVE_ARM64E_PTRAUTH 1)
+endif ()
+
 set (FFI_EXEC_TRAMPOLINE_TABLE 0)
 
 if (OS_LINUX)

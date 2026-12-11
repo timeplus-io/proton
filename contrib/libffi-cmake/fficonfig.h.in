@@ -31,8 +31,11 @@
 /* Define to 1 if you have the <alloca.h> header file. */
 #cmakedefine01 HAVE_ALLOCA_H
 
-/* Define if your compiler supports pointer authentication. */
-#cmakedefine01 HAVE_ARM64E_PTRAUTH
+/* Define if your compiler supports pointer authentication.
+ * Must be left undefined when unsupported: libffi checks `defined(
+ * HAVE_ARM64E_PTRAUTH)`, so a 0-valued define would still select the
+ * arm64e asm path. Defined only for Darwin arm64 (see CMakeLists.txt). */
+#cmakedefine HAVE_ARM64E_PTRAUTH 1
 
 /* Define if your assembler supports .register. */
 #cmakedefine01 HAVE_AS_REGISTER_PSEUDO_OP
