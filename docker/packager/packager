@@ -310,7 +310,6 @@ if __name__ == "__main__":
                         help="Edge/device profile: disable V8, Python UDF, and LLVM JIT. Pairs with --build-type minsizerel.")
     parser.add_argument("--enable-python-free-threaded", action="store_true", default=False,
                         help="Build embedded CPython as free-threaded (PEP 703, cp314t). "
-                             "Only valid on platforms where python-udf is enabled (Linux amd64). "
                              "Requires a matching python3.14t external interpreter in downstream images.")
     # proton: ends.
     # 'performance' creates a combined .tgz with server and configs to be used for performance test.

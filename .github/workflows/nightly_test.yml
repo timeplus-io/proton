@@ -37,19 +37,10 @@ jobs:
             mkdir $GITHUB_WORKSPACE/ccache
             echo "max_size = 100.0G" > $GITHUB_WORKSPACE/ccache/ccache.conf
 
-            # python udf arm nonsupport: https://github.com/timeplus-io/proton-enterprise/issues/6944
-            enable_python=""
-            # Free-threaded (cp314t) embedded CPython is amd64-only here; arm
-            # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
-            if [ "$ARCH" == "arm" ]; then
-              enable_python="--disable-python-udf"
-              free_threaded=""
-              ft_build_arg=""
-            fi
 
-            ./docker/packager/packager --package-type binary --docker-image-version clang-21 ${SANITIZER:+--sanitizer} $SANITIZER --proton-build $enable_python $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
+            ./docker/packager/packager --package-type binary --docker-image-version clang-21 ${SANITIZER:+--sanitizer} $SANITIZER --proton-build $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
 
             if [ ! -f "$GITHUB_WORKSPACE/output/proton" ]; then
               echo "Compiling proton Failed"
@@ -247,19 +238,10 @@ jobs:
             mkdir $GITHUB_WORKSPACE/ccache
             echo "max_size = 100.0G" > $GITHUB_WORKSPACE/ccache/ccache.conf
 
-            # python udf arm nonsupport: https://github.com/timeplus-io/proton-enterprise/issues/6944
-            enable_python=""
-            # Free-threaded (cp314t) embedded CPython is amd64-only here; arm
-            # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
-            if [ "$ARCH" == "arm" ]; then
-              enable_python="--disable-python-udf"
-              free_threaded=""
-              ft_build_arg=""
-            fi
 
-            ./docker/packager/packager --package-type binary --docker-image-version clang-21 --build-type release --proton-build $enable_python $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
+            ./docker/packager/packager --package-type binary --docker-image-version clang-21 --build-type release --proton-build $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
 
             if [ ! -f "$GITHUB_WORKSPACE/output/proton" ]; then
               echo "Compiling proton Failed"
@@ -420,19 +402,10 @@ jobs:
             mkdir $GITHUB_WORKSPACE/ccache
             echo "max_size = 100.0G" > $GITHUB_WORKSPACE/ccache/ccache.conf
 
-            # python udf arm nonsupport: https://github.com/timeplus-io/proton-enterprise/issues/6944
-            enable_python=""
-            # Free-threaded (cp314t) embedded CPython is amd64-only here; arm
-            # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
-            if [ "$ARCH" == "arm" ]; then
-              enable_python="--disable-python-udf"
-              free_threaded=""
-              ft_build_arg=""
-            fi
 
-            ./docker/packager/packager --package-type binary --docker-image-version clang-21 ${SANITIZER:+--sanitizer} $SANITIZER --proton-build $enable_python $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
+            ./docker/packager/packager --package-type binary --docker-image-version clang-21 ${SANITIZER:+--sanitizer} $SANITIZER --proton-build $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
 
             if [ ! -f "$GITHUB_WORKSPACE/output/proton" ]; then
               echo "Compiling proton Failed"

@@ -929,6 +929,18 @@ check_symbol_exists(mmap         "${CFG_HEADERS}" HAVE_MMAP) # libffi and cpytho
 check_symbol_exists(mremap       "${CFG_HEADERS}" HAVE_MREMAP)
 check_symbol_exists(nice         "${CFG_HEADERS}" HAVE_NICE)
 check_symbol_exists(openpty      "${CFG_HEADERS}" HAVE_OPENPTY)
+# The hermetic Linux aarch64 sysroot ships pty.h/utmp.h, but its glibc 2.28
+# keeps openpty/forkpty in libutil and the sysroot bundles no libutil. Since
+# CMAKE_TRY_COMPILE_TARGET_TYPE is STATIC_LIBRARY for this toolchain, the
+# check_symbol_exists probes above only compile and wrongly report both as
+# available, which later breaks the _freeze_module/libpython links
+# (undefined openpty/forkpty from posixmodule.c). x86_64 does not ship pty.h
+# in its sysroot, so it already builds without pty support; match that on
+# arm64 rather than adding a libutil the hermetic sysroot intentionally lacks.
+if (OS_LINUX AND ARCH_AARCH64)
+    set (HAVE_OPENPTY 0)
+    set (HAVE_FORKPTY 0)
+endif ()
 check_symbol_exists(pathconf     "${CFG_HEADERS}" HAVE_PATHCONF)
 check_symbol_exists(pause        "${CFG_HEADERS}" HAVE_PAUSE)
 check_symbol_exists(pipe         "${CFG_HEADERS}" HAVE_PIPE)
