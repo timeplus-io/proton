@@ -1,6 +1,5 @@
 #pragma once
 
-#include <memory>
 #include <Checkpoint/CheckpointRequest.h>
 #include <Columns/IColumn.h>
 #include <IO/Kafka/Client.h>
@@ -16,6 +15,7 @@
 #include <Common/TimeBasedThrottler.h>
 #include <Formats/KafkaSchemaRegistryForAvro.h>
 
+#include <memory>
 
 namespace DB
 {

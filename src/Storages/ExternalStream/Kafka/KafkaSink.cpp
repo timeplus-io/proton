@@ -442,7 +442,7 @@ void KafkaSink::onFinish()
     /// Make sure all outstanding requests are transmitted and handled.
     /// It should not block for ever here, otherwise, it will block proton from stopping the job
     /// or block proton from terminating.
-    if (auto err = rd_kafka_flush(producer->getHandle(), flush_timeout_ms); err)
+    if (auto err = rd_kafka_flush(producer->getHandle(), static_cast<int>(flush_timeout_ms)); err)
         LOG_ERROR(logger, "Failed to flush kafka producer, error={}", rd_kafka_err2str(err));
 
     if (auto err = lastSeenError(); err != RD_KAFKA_RESP_ERR_NO_ERROR)
@@ -498,7 +498,7 @@ void KafkaSink::doCheckpoint(CheckpointContextPtr context)
         if (is_finished.test())
         {
             /// for a final check, it should not wait for too long
-            if (auto err = rd_kafka_flush(producer->getHandle(), flush_timeout_ms); err)
+            if (auto err = rd_kafka_flush(producer->getHandle(), static_cast<int>(flush_timeout_ms)); err)
                 throw Exception(DB::Kafka::mapErrorCode(err), "Failed to flush kafka producer, error={}", rd_kafka_err2str(err));
 
             if (auto err = lastSeenError(); err != RD_KAFKA_RESP_ERR_NO_ERROR)

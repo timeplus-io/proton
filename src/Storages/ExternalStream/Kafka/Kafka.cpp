@@ -23,7 +23,6 @@
 #include <Storages/parseShards.h>
 #include <Common/ProtonCommon.h>
 #include <Common/logger_useful.h>
-
 #include <Formats/FormatSettings.h>
 #include <Formats/KafkaSchemaRegistryForAvro.h>
 
@@ -274,7 +273,7 @@ Kafka::Kafka(
     if (has_event_time || has_message_key || has_message_headers)
         settings->set("one_message_per_row", true);
 
-    if (has_message_key && !settings->message_key_schema_name.value.empty())
+    if (!settings->message_key_schema_name.value.empty())
     {
         FormatSettings key_format_settings = getFormatSettings(context);
         key_format_settings.kafka_schema_registry.subject_name = settings->message_key_schema_name.value;
