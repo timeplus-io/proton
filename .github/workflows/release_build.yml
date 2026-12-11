@@ -219,6 +219,7 @@ jobs:
       run_mode: 'start' # start ec2 on demand instance
       upload_files: |
         proton-*-Linux-aarch64.tar.gz
+        python-Linux-aarch64.tar.gz
       prerelease: ${{ inputs.prerelease }}
       ref: ${{ needs.update_version.outputs.tag_name }}
       upjob: Build_Linux_Arm64
@@ -293,6 +294,34 @@ jobs:
         cd $GITHUB_WORKSPACE
         tar -czf ${PROTON_BINARY}.tar.gz $PROTON_BINARY
         ls -lh ${PROTON_BINARY}.tar.gz
+
+        # prepare python package (free-threaded cp314t, to match the FT release binary)
+        # Same artifact layout as python-Linux-x86_64.tar.gz: standalone installs need
+        # bin/ + lib/ next to the binary, and the embedded FT interpreter's ABI guard
+        # rejects a GIL (cp314) runtime.
+        mkdir python-Linux-aarch64
+        cd python-Linux-aarch64
+        mkdir lib
+        mkdir bin
+
+        # warning: do not use double quote here. It will be remove when the run_command workflow rending this command script
+        docker run --name python_packages ubuntu:22.04 sh -c 'set -eux; export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends software-properties-common gpg-agent ca-certificates; add-apt-repository -y ppa:deadsnakes/ppa; apt-get update; apt-get install -y --no-install-recommends python3.14-nogil python3.14-venv; python3.14t -m ensurepip --upgrade --default-pip; python3.14t -m pip install --upgrade truststore'
+
+        # cp314t shared lib + interpreter + stdlib (arm64 multiarch path)
+        docker cp python_packages:/usr/lib/aarch64-linux-gnu/libpython3.14t.so.1.0 ./lib/libpython3.14t.so.1.0
+        docker cp python_packages:/usr/lib/aarch64-linux-gnu/libpython3.14t.so ./lib/libpython3.14t.so
+        docker cp python_packages:/usr/lib/python3.14 ./lib/python3.14
+        docker cp python_packages:/usr/bin/python3.14t ./bin/python3.14t
+        docker rm -f python_packages
+
+        # FT interpreter resolves the stdlib landmark via getpath ABI_THREAD=t
+        # (lib/python3.14t/os.py); symlink it onto the shared tree, as the server image does.
+        ln -s python3.14 ./lib/python3.14t
+
+        # record provenance inside the artifact
+        echo ubuntu:22.04 + deadsnakes python3.14-nogil > BASE_IMAGE.txt
+
+        tar -zcf $GITHUB_WORKSPACE/python-Linux-aarch64.tar.gz .
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
