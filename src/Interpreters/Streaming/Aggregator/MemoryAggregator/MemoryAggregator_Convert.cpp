@@ -5,6 +5,8 @@
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
 
+#include <unordered_map>
+
 namespace CurrentMetrics
 {
 extern const Metric LocalThread;
@@ -97,6 +99,62 @@ BlocksList convertBucketsInParallel(ThreadPool * thread_pool, const std::vector<
     return blocks;
 }
 
+template <Int8 delta, bool consecutive = false>
+void addChangelogDelta(BlocksList & blocks, const DataTypePtr & delta_type)
+{
+    for (auto it = blocks.begin(); it != blocks.end();)
+    {
+        auto rows = it->rows();
+        if (rows == 0)
+        {
+            it = blocks.erase(it);
+            continue;
+        }
+
+        it->insert({ColumnInt8::create(rows, delta), delta_type, "_tp_delta"});
+        if constexpr (consecutive)
+            it->setRetract();
+        ++it;
+    }
+}
+
+BlocksList makeChangelogBlocks(BlocksList retract_blocks, BlocksList updated_blocks, bool pair_static_buckets)
+{
+    const auto delta_type = DataTypeFactory::instance().get(TypeIndex::Int8);
+    if (!pair_static_buckets)
+    {
+        addChangelogDelta<-1, true>(retract_blocks, delta_type);
+        addChangelogDelta<1>(updated_blocks, delta_type);
+        retract_blocks.splice(retract_blocks.end(), updated_blocks);
+        return retract_blocks;
+    }
+
+    addChangelogDelta<-1>(retract_blocks, delta_type);
+    addChangelogDelta<1>(updated_blocks, delta_type);
+    if (!retract_blocks.empty() && !updated_blocks.empty())
+    {
+        std::unordered_map<Int32, BlocksList::iterator> updates_by_bucket;
+        updates_by_bucket.reserve(updated_blocks.size());
+        for (auto it = updated_blocks.begin(); it != updated_blocks.end(); ++it)
+            updates_by_bucket.emplace(it->info.bucketNum(), it);
+
+        /// Each bucket produces at most one block per side. Downstream holds a
+        /// consecutive retract until the next block, so place its update there.
+        for (auto next = retract_blocks.begin(); next != retract_blocks.end();)
+        {
+            auto retract = next++;
+            auto update = updates_by_bucket.find(retract->info.bucketNum());
+            if (update == updates_by_bucket.end())
+                continue; /// A delete-only bucket has no partner to wait for.
+
+            retract->setRetract();
+            retract_blocks.splice(next, updated_blocks, update->second);
+        }
+    }
+
+    retract_blocks.splice(retract_blocks.end(), updated_blocks);
+    return retract_blocks;
+}
 }
 
 BlocksList
@@ -104,44 +162,18 @@ MemoryAggregator::convertToBlocks(IAggregatedDataVariants & data_variants, size_
 {
     if (cparams.type == AggregatingConvertType::Retract)
     {
-        BlocksList blocks;
-
-        auto delta_col_type = DataTypeFactory::instance().get(TypeIndex::Int8);
-
-        /// First collect convert retract aggregate states to blocks
+        BlocksList retract_blocks;
         {
             /// Copy the params to copy the many_updated_keys since it is mutated in-place
             auto retract_cparams = cparams;
-            auto retract_blocks = doConvertToBlocks(data_variants, max_threads, retract_cparams);
-            for (auto & retract_block : retract_blocks)
-            {
-                if (auto rows = retract_block.rows(); rows > 0)
-                {
-                    retract_block.insert(
-                        ColumnWithTypeAndName{ColumnInt8::create(rows, static_cast<Int8>(-1)), delta_col_type, "_tp_delta"});
-                    retract_block.setRetract();
-                    blocks.push_back(std::move(retract_block));
-                }
-            }
+            retract_blocks = doConvertToBlocks(data_variants, max_threads, retract_cparams);
         }
 
-        /// Then collect updated aggregate states to blocks
-        {
-            AggregatingConvertParams update_cparams{
-                AggregatingConvertType::UpdatesAfterRetract, std::move(cparams.many_updated_keys), cparams.keys_already_sharded};
-
-            auto updated_blocks = doConvertToBlocks(data_variants, max_threads, update_cparams);
-            for (auto & updated_block : updated_blocks)
-            {
-                if (auto rows = updated_block.rows(); rows > 0)
-                {
-                    updated_block.insert(
-                        ColumnWithTypeAndName{ColumnInt8::create(rows, static_cast<Int8>(1)), delta_col_type, "_tp_delta"});
-                    blocks.push_back(std::move(updated_block));
-                }
-            }
-        }
-        return blocks;
+        AggregatingConvertParams update_cparams{
+            AggregatingConvertType::UpdatesAfterRetract, std::move(cparams.many_updated_keys), cparams.keys_already_sharded};
+        auto updated_blocks = doConvertToBlocks(data_variants, max_threads, update_cparams);
+        const auto & memory_variants = static_cast<const MemoryAggregatedDataVariants &>(data_variants);
+        return makeChangelogBlocks(std::move(retract_blocks), std::move(updated_blocks), memory_variants.isStaticBucketTwoLevel());
     }
 
     /// There are 2 cases we will need clear aggregate states in variants (hash table)
@@ -223,9 +255,9 @@ BlocksList MemoryAggregator::mergeAndConvertToBlocks(
     }
     else if (cparams.type == AggregatingConvertType::Retract)
     {
-        BlocksList blocks;
-
-        auto delta_col_type = DataTypeFactory::instance().get(TypeIndex::Int8);
+        BlocksList retract_blocks;
+        BlocksList updated_blocks;
+        bool pair_static_buckets = false;
 
         /// First collect convert retract aggregate states to blocks
         {
@@ -236,6 +268,7 @@ BlocksList MemoryAggregator::mergeAndConvertToBlocks(
             {
                 chassert(merged_retracted_data->aggregatorType() == AggregatorType::Memory);
                 auto & merged_memory = static_cast<MemoryAggregatedDataVariants &>(*merged_retracted_data);
+                pair_static_buckets = merged_memory.isStaticBucketTwoLevel();
 
                 /// without_key special case: mergeRetractGroups bails when no shard has a retract yet
                 /// (e.g. first changelog emit) and leaves first.without_key at the init-empty state.
@@ -250,16 +283,7 @@ BlocksList MemoryAggregator::mergeAndConvertToBlocks(
                     /// prior-state contribution sums to empty — a fresh key inserted in this cycle on
                     /// one shard with no carry-over from any other shard.
                     AggregatingConvertParams merged_cparams{AggregatingConvertType::UpdatesAfterRetract};
-                    auto retract_blocks = doConvertToBlocks(merged_memory, max_threads, merged_cparams);
-                    for (auto & retract_block : retract_blocks)
-                    {
-                        auto rows = retract_block.rows();
-                        retract_block.insert(
-                            ColumnWithTypeAndName{ColumnInt8::create(rows, static_cast<Int8>(-1)), delta_col_type, "_tp_delta"});
-                        retract_block.setRetract();
-                    }
-
-                    blocks.splice(blocks.end(), std::move(retract_blocks));
+                    retract_blocks = doConvertToBlocks(merged_memory, max_threads, merged_cparams);
                 }
             }
         }
@@ -272,19 +296,11 @@ BlocksList MemoryAggregator::mergeAndConvertToBlocks(
             if (merged_updated_data)
             {
                 AggregatingConvertParams merged_cparams{AggregatingConvertType::Normal};
-                auto updated_blocks = doConvertToBlocks(*merged_updated_data, max_threads, merged_cparams);
-                for (auto & updated_block : updated_blocks)
-                {
-                    auto rows = updated_block.rows();
-                    updated_block.insert(
-                        ColumnWithTypeAndName{ColumnInt8::create(rows, static_cast<Int8>(1)), delta_col_type, "_tp_delta"});
-                }
-
-                blocks.splice(blocks.end(), std::move(updated_blocks));
+                updated_blocks = doConvertToBlocks(*merged_updated_data, max_threads, merged_cparams);
             }
         }
 
-        return blocks;
+        return makeChangelogBlocks(std::move(retract_blocks), std::move(updated_blocks), pair_static_buckets);
     }
 
     chassert(cparams.type == AggregatingConvertType::Normal);

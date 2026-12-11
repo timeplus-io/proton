@@ -87,9 +87,9 @@ protected:
     virtual bool retractEnabled() const { return false; }
     virtual void enableRetract() { }
 
-    /// Multi-thread unsafe. Call enableKeysCache() only while holding the finalizing lock.
+    /// Multi-thread unsafe. Call enableKeysCache() only while holding all variants locks.
     void enableKeysCache();
-    bool keysCacheEnabled() const noexcept { return params->params->enable_keys_cache && keys_cache_enabled; }
+    bool keysCacheEnabled() const noexcept { return params->params->enable_keys_cache && many_data->keys_cache_enabled; }
 
     /// Only treat backfilling as true when backfill aggregation keys are unique
     bool backfilling() const noexcept { return params->aggregation_backfill_key_unique && backfill_started && !backfill_done; }
@@ -113,8 +113,6 @@ protected:
 
     ColumnRawPtrs key_columns;
     AggregateColumns aggregate_columns;
-
-    bool keys_cache_enabled = false;
 
     SERDE ManyAggregatedDataPtr many_data;
     /// References to current_variants in many_data
