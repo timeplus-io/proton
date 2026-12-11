@@ -43,11 +43,6 @@ jobs:
             # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
-            if [ "$ARCH" == "arm" ]; then
-              enable_python="--disable-python-udf"
-              free_threaded=""
-              ft_build_arg=""
-            fi
 
             ./docker/packager/packager --package-type binary --docker-image-version clang-21 ${SANITIZER:+--sanitizer} $SANITIZER --proton-build $enable_python $free_threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
 
