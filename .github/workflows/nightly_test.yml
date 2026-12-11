@@ -37,8 +37,6 @@ jobs:
             mkdir $GITHUB_WORKSPACE/ccache
             echo "max_size = 100.0G" > $GITHUB_WORKSPACE/ccache/ccache.conf
 
-            # Free-threaded (cp314t) embedded CPython is amd64-only here; arm
-            # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
 
@@ -240,8 +238,6 @@ jobs:
             mkdir $GITHUB_WORKSPACE/ccache
             echo "max_size = 100.0G" > $GITHUB_WORKSPACE/ccache/ccache.conf
 
-            # Free-threaded (cp314t) embedded CPython is amd64-only here; arm
-            # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
 
@@ -406,8 +402,6 @@ jobs:
             mkdir $GITHUB_WORKSPACE/ccache
             echo "max_size = 100.0G" > $GITHUB_WORKSPACE/ccache/ccache.conf
 
-            # Free-threaded (cp314t) embedded CPython is amd64-only here; arm
-            # disables python-udf entirely, so it gets no FT runtime either.
             free_threaded="--enable-python-free-threaded"
             ft_build_arg="--build-arg ENABLE_PYTHON_FREE_THREADED=1"
 
