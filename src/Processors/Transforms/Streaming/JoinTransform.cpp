@@ -3,7 +3,6 @@
 #include <Checkpoint/CheckpointContext.h>
 #include <Interpreters/Streaming/HashJoin/joinKind.h>
 #include <Interpreters/TableJoin.h>
-#include <Common/logger_useful.h>
 #include <base/ClockUtils.h>
 #include <Common/logger_useful.h>
 
