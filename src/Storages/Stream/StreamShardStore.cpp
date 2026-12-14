@@ -593,8 +593,12 @@ void StreamShardStore::drop()
         remove_log([&]() { return native_log.remove({stream_shard}); }, "NativeLog");
     }
 
+    /// Not storage->drop(): it untracks the policy per shard, DatabaseCatalog does it once the whole stream is gone
     if (storage)
-        storage->drop();
+    {
+        storage->shutdown(/*dropping=*/true);
+        storage->dropAllData();
+    }
 }
 
 /// void StreamShardStore::alter(const AlterCommands & commands, ContextPtr context_, std::unique_lock<std::timed_mutex> & alter_lock_holder)

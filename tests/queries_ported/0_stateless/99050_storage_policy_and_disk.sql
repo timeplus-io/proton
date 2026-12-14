@@ -63,7 +63,7 @@ SELECT i32, s from table(test_99050.99050_hcs) order by i32;
 -- Test SHOW CREATE DISK for default disk
 SHOW CREATE DISK default;
 
-DROP STREAM test_99050.99050_hcs;
+DROP STREAM test_99050.99050_hcs SYNC;
 DROP STORAGE POLICY 99050_p1;
 
 DROP DISK 99050_d1;

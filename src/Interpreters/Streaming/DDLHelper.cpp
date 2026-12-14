@@ -93,8 +93,27 @@ void normalizeColumns(ASTCreateQuery & create, ContextPtr context)
     {
         /// Case: `create stream t1 as select * from test`
         Block as_select_sample = InterpreterSelectWithUnionQuery::getSampleBlock(create.select->clone(), context, false);
-        create.columns_list->setOrReplace(
-            create.columns_list->columns, InterpreterCreateQuery::formatColumns(as_select_sample.getNamesAndTypesList()));
+        auto columns = InterpreterCreateQuery::formatColumns(as_select_sample.getNamesAndTypesList());
+
+        /// A sample block has no defaults, so a projected _tp_time would lose the now64 the auto-added column gets.
+        /// A materialized view is written by its own pipeline, which always supplies _tp_time, so it keeps the bare column.
+        for (const auto & column_ast : columns->children)
+        {
+            auto & column = column_ast->as<ASTColumnDeclaration &>();
+            if (column.name != ProtonConsts::RESERVED_EVENT_TIME || create.isMaterializedView())
+                continue;
+
+            auto now = std::make_shared<ASTFunction>();
+            now->name = "now64";
+            if (auto args = column.type->as<ASTDataType &>().arguments)
+                now->arguments = now->children.emplace_back(args->clone());
+
+            column.default_specifier = "DEFAULT";
+            column.default_expression = column.children.emplace_back(std::move(now));
+            break;
+        }
+
+        create.columns_list->setOrReplace(create.columns_list->columns, std::move(columns));
     }
     else if (create.as_table_function)
     {

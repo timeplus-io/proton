@@ -1,0 +1,33 @@
+99946_src rows: 3
+append stream, empty fill
+id	int32	
+_tp_time	datetime64(3, \'UTC\')	now64(3, \'UTC\')
+_tp_sn	int64	
+0
+append stream, copy rows
+99946_dst_copy rows: 3
+1	a	true
+2	b	true
+3	c	true
+declared columns, positional fill
+k	int32
+s	string
+_tp_time	datetime64(3, \'UTC\')
+_tp_sn	int64
+99946_declared rows: 2
+0	n0	true
+1	n1	true
+_tp_time projected by the select keeps the default of the auto-added column
+id	int32	
+_tp_time	datetime64(3, \'UTC\')	now64(3, \'UTC\')
+_tp_sn	int64	
+the restored default follows the scale and timezone of the projected column
+id	int32	
+_tp_time	datetime64(6, \'Asia/Shanghai\')	now64(6, \'Asia/Shanghai\')
+_tp_sn	int64	
+an explicitly declared _tp_time is left as written
+id	int32	
+_tp_time	datetime64(6, \'Asia/Shanghai\')	
+_tp_sn	int64	
+99946_sel_time rows: 1
+7	true

@@ -556,8 +556,9 @@ void StorageStream::shutdown(bool dropping)
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
 
-    /// untrack the used StoragePolicy
-    DatabaseCatalog::instance().removeStoragePolicyInUse(getStorageID(), getStoragePolicy());
+    /// Keep the policy tracked while dropping: DatabaseCatalog untracks it once the deferred drop completes
+    if (!dropping)
+        DatabaseCatalog::instance().removeStoragePolicyInUse(getStorageID(), getStoragePolicy());
 
     LOG_INFO(log, "Stopped");
 }
@@ -1144,8 +1145,15 @@ CancellationCode StorageStream::killMutation(const String & mutation_id)
 
 ActionLock StorageStream::getActionLock(StorageActionBlockType action_type)
 {
-    /// Grap the first shard's action lock as the whole storage stream action lock
-    return stream_shards.back()->storage->getActionLock(action_type);
+    /// Merge every local shard's lock, otherwise SYSTEM STOP MERGES/MOVES etc. would
+    /// freeze only the first shard. Shards may have no historical storage here:
+    /// in-memory streams, or virtual replicas of shards this node doesn't host.
+    ActionLock lock;
+    for (auto & stream_shard : stream_shards)
+        if (stream_shard->storage)
+            lock.merge(stream_shard->storage->getActionLock(action_type));
+
+    return lock;
 }
 
 void StorageStream::onActionLockRemove(StorageActionBlockType action_type)

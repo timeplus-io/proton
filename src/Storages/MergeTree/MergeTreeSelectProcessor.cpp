@@ -49,6 +49,7 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     const Names & virt_column_names_)
     : pool(std::move(pool_))
     , algorithm(std::move(algorithm_))
+    , processor_name(fmt::format("MergeTreeSelect(pool: {}, algorithm: {})", pool->getName(), algorithm->getName()))
     , prewhere_info(prewhere_info_)
     , actions_settings(actions_settings_)
     , prewhere_actions(getPrewhereActions(prewhere_info, actions_settings, reader_settings_.enable_multiple_prewhere_read_steps))
@@ -93,7 +94,7 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
 
 String MergeTreeSelectProcessor::getName() const
 {
-    return fmt::format("MergeTreeSelect(pool: {}, algorithm: {})", pool->getName(), algorithm->getName());
+    return processor_name;
 }
 
 bool tryBuildPrewhereSteps(PrewhereInfoPtr prewhere_info, const ExpressionActionsSettings & actions_settings, PrewhereExprInfo & prewhere);
@@ -140,6 +141,8 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(PrewhereInfoPtr pr
 
 ChunkAndProgress MergeTreeSelectProcessor::read()
 {
+    chassert(pool);
+
     while (!is_cancelled)
     {
         try
@@ -188,6 +191,9 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
         }
     }
 
+    /// Drop the pool now: a streaming pipeline keeps finished sources alive, and the pool pins every part read
+    task.reset();
+    pool.reset();
     return {Chunk(), 0, 0, true};
 }
 
