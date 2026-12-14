@@ -37,6 +37,12 @@ struct AggregateFunctionArgMinMaxData
     }
 };
 
+/// proton: starts. Marks a Generic val that may be NULL so add() can skip such rows at compile time.
+struct SingleValueDataNullableGeneric : SingleValueDataGeneric
+{
+};
+/// proton: ends.
+
 /// Returns the first arg value found for the minimum/maximum value. Example: argMax(arg, value).
 template <typename Data>
 class AggregateFunctionArgMinMax final : public IAggregateFunctionDataHelper<Data, AggregateFunctionArgMinMax<Data>>
@@ -68,6 +74,14 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
+        /// proton: starts. A NULL val is never the extremum, same as what the default null adapter does.
+        if constexpr (std::is_base_of_v<SingleValueDataNullableGeneric, typename Data::ValueData_t>)
+        {
+            if (columns[1]->isNullAt(row_num))
+                return;
+        }
+        /// proton: ends.
+
         if (this->data(place).value.changeIfBetter(*columns[1], row_num, arena))
             this->data(place).result.change(*columns[0], row_num, arena);
     }
@@ -88,6 +102,12 @@ public:
     {
         this->data(place).result.read(buf, *serialization_res, arena);
         this->data(place).value.read(buf, *serialization_val, arena);
+
+        /// proton: starts. A NULL arg / val is kept as a Null field whose has() is false, so both sides may legitimately differ.
+        if (this->argument_types[0]->isNullable())
+            return;
+        /// proton: ends.
+
         if (unlikely(this->data(place).value.has() != this->data(place).result.has()))
             throw Exception(
                 ErrorCodes::CORRUPTED_DATA,
@@ -122,12 +142,12 @@ public:
             if (arguments[1]->isNullable())
             {
                 if (Data::ValueData_t::name() == "min")
-                    return std::make_shared<
-                        AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxData<SingleValueDataGeneric, AggregateFunctionMinData<SingleValueDataGeneric>>>>(
+                    return std::make_shared<AggregateFunctionArgMinMax<
+                        AggregateFunctionArgMinMaxData<SingleValueDataGeneric, AggregateFunctionMinData<SingleValueDataNullableGeneric>>>>(
                         arguments[0], arguments[1]);
                 else
-                    return std::make_shared<
-                        AggregateFunctionArgMinMax<AggregateFunctionArgMinMaxData<SingleValueDataGeneric, AggregateFunctionMaxData<SingleValueDataGeneric>>>>(
+                    return std::make_shared<AggregateFunctionArgMinMax<
+                        AggregateFunctionArgMinMaxData<SingleValueDataGeneric, AggregateFunctionMaxData<SingleValueDataNullableGeneric>>>>(
                         arguments[0], arguments[1]);
             }
             else
