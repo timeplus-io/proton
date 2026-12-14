@@ -121,6 +121,11 @@ IProcessor::Status JoinTransform::prepare()
     Status status = Status::NeedData;
     const bool can_consume_left = canConsumeLeftStream();
 
+    /// A chunk held back by an update goes alone next round, otherwise steady updates from the other input starve it
+    bool has_deferred_chunk = !required_update_processing_index && std::ranges::any_of(input_ports_with_data, [](const auto & data) {
+        return data.input_chunk && !data.input_chunk.requestCheckpoint();
+    });
+
     for (size_t i = 0; auto & input_port_with_data : input_ports_with_data)
     {
         /// Hold the left input (index 0) until right-side backfill is resolved.
@@ -159,7 +164,7 @@ IProcessor::Status JoinTransform::prepare()
         {
             input_port_with_data.input_port->setNeeded();
 
-            if (input_port_with_data.input_port->hasData())
+            if (!has_deferred_chunk && input_port_with_data.input_port->hasData())
             {
                 input_port_with_data.input_chunk = input_port_with_data.input_port->pull(true);
 
@@ -171,6 +176,16 @@ IProcessor::Status JoinTransform::prepare()
             }
         }
         ++i;
+    }
+
+    /// Pin the input of a pending update as soon as it is pulled, otherwise the other input's chunk of this round observes it half-applied.
+    /// Prefer the right input when both pull one, so the left probes the right side with its update applied
+    if (!required_update_processing_index)
+    {
+        if (input_ports_with_data[1].input_chunk.isConsecutiveData())
+            required_update_processing_index = 1;
+        else if (input_ports_with_data[0].input_chunk.isConsecutiveData())
+            required_update_processing_index = 0;
     }
 
     return status;
@@ -198,7 +213,7 @@ void JoinTransform::work()
             auto & input_chunk = input_ports_with_data[i].input_chunk;
             if (input_chunk)
             {
-                /// If any input needs to update data, currently the input is always two consecutive chunks with _tp_delta `-1 and +1`
+                /// An update is a chain of chunks flagged consecutive and closed by an unflagged one, e.g. `-1` then `+1`
                 /// So we have to process them together before processing another input
                 /// NOTE: Assume the first retracted chunk of updated data always set RetractedDataFlag.
                 if (required_update_processing_index.has_value())
@@ -206,10 +221,9 @@ void JoinTransform::work()
                     if (*required_update_processing_index != i)
                         continue;
 
-                    required_update_processing_index.reset();
+                    if (!input_chunk.isConsecutiveData())
+                        required_update_processing_index.reset();
                 }
-                else if (input_chunk.isConsecutiveData())
-                    required_update_processing_index = i;
 
                 if (input_chunk.hasWatermark())
                 {
