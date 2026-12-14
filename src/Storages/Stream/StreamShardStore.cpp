@@ -657,9 +657,9 @@ void StreamShardStore::backgroundPollNativeLog()
     block_reader.setThrowIfSequenceHasHole(true);
 
     /// Use the latest in-memory historical offset here rather than committedSN(), because
-    /// committed_sn.txt lags behind successful part commits. After a read failure or compaction
+    /// committed_sn.txt lags behind successful part commits. After a read / commit failure or compaction
     /// we need to rebuild the fetch session from the last applied sn seen by this process.
-    auto resetBlockReaderToInMemoryCommittedSN = [this, &block_reader, &stream_commit](const char * reason) noexcept {
+    auto resetBlockReaderToInMemoryCommittedSN = [this, &block_reader, &stream_commit](const char * reason) noexcept -> bool {
         /// Re-reconcile committed_sn / missing ranges from durable parts so re-consumption dedups
         /// already-written parts via the recovery path (ignorePartBlock) instead of re-writing them as
         /// overlapping same-sn parts.
@@ -674,7 +674,7 @@ void StreamShardStore::backgroundPollNativeLog()
             /// retry on the next loop: clearing/rewinding now would re-consume durable parts without
             /// the refreshed dedup state, recreating the very overlaps this path exists to prevent.
             tryLogCurrentException(logger, "Failed to reconcile committed_sn from parts; will retry reset");
-            return;
+            return false;
         }
 
         /// Reconciliation succeeded. Re-consumption restarts after the reconciled floor, so drop the
@@ -698,7 +698,10 @@ void StreamShardStore::backgroundPollNativeLog()
         catch (...)
         {
             tryLogCurrentException(logger, fmt::format("Failed to reset block reader to next sn={} after {}", next_sn, reason));
+            return false;
         }
+
+        return true;
     };
 
     cluster::SchemaRecordPtrs batch;
@@ -714,8 +717,15 @@ void StreamShardStore::backgroundPollNativeLog()
             return;
 
         /// Final batch
-        if (!batch.empty())
-            stream_commit.commit(std::move(batch));
+        try
+        {
+            if (!batch.empty())
+                stream_commit.commit(std::move(batch));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(logger, "Failed to commit final batch");
+        }
 
         stream_commit.wait();
 
@@ -723,8 +733,28 @@ void StreamShardStore::backgroundPollNativeLog()
         finalCommit();
     });
 
+    const char * pending_reset_reason = nullptr;
+
     while (!isStopped())
     {
+        if (pending_reset_reason)
+        {
+            /// Records read but not committed yet are re-read after the rewind; free them before backing off
+            batch.clear();
+            current_bytes_in_batch = 0;
+            current_rows_in_batch = 0;
+
+            /// Back off before re-reconciling: a transient failure (e.g. memory pressure) is likelier to
+            /// have eased, so the reset's populate/reconcile succeeds instead of thrashing under it.
+            sleepForMilliseconds(2000);
+
+            /// A commit failure leaves the reader healthy, so nothing else would retry a failed reset
+            if (!resetBlockReaderToInMemoryCommittedSN(pending_reset_reason))
+                continue;
+
+            pending_reset_reason = nullptr;
+        }
+
         try
         {
             /// Check if we have something to commit
@@ -760,26 +790,19 @@ void StreamShardStore::backgroundPollNativeLog()
         }
         catch (const Exception & e)
         {
-            const char * reason = "read failure";
+            pending_reset_reason = "consume failure";
             if (e.code() == ErrorCodes::SEQUENCE_COMPACTED_AWAY)
                 /// The only case for now we will run into this case is snapshot case, in which scenario the current
                 /// shard replica receives historical snapshot from its peer and the data in local log gets truncated
                 /// to the snapshot sn which is already applied in the local historical store.
-                reason = "SEQUENCE_COMPACTED_AWAY";
+                pending_reset_reason = "SEQUENCE_COMPACTED_AWAY";
             else
                 tryLogCurrentException(logger, fmt::format("Failed to consume data next_sn={}", storage->inMemoryCommittedSN() + 1));
-
-            /// Back off before re-reconciling: a transient failure (e.g. memory pressure) is likelier to
-            /// have eased, so the reset's populate/reconcile succeeds instead of thrashing under it.
-            sleepForMilliseconds(2000);
-            resetBlockReaderToInMemoryCommittedSN(reason);
         }
         catch (...)
         {
             tryLogCurrentException(logger, fmt::format("Failed to consume data next_sn={}", storage->inMemoryCommittedSN() + 1));
-
-            sleepForMilliseconds(2000);
-            resetBlockReaderToInMemoryCommittedSN("read failure");
+            pending_reset_reason = "consume failure";
         }
     }
 }
@@ -916,45 +939,64 @@ void StreamShardStore::doCommit(
 
     if (inline_historical_commit)
     {
-        /// Retry on TOO_MANY_PARTS: data is durable in NativeLog so it is safe to wait until the
-        /// merge pool catches up rather than throw and leave the sequence pointer stuck.
-        /// onStart() only checks parts count with no side effects, so the sink is created once
-        /// and reused across retries.
-        auto sink = storage->write(nullptr, metadata, storage_stream.getContext());
-        auto * merge_tree_sink = static_cast<MergeTreeSink *>(sink.get());
-        merge_tree_sink->setSequenceInfo(std::make_shared<SequenceInfo>(seq_pair.first, seq_pair.second, keys));
-        merge_tree_sink->setMissingSequenceRanges(std::move(missing_sequence_ranges));
-
-        while (!isStopped())
+        try
         {
-            try
+            /// Retry on TOO_MANY_PARTS: data is durable in NativeLog so it is safe to wait until the
+            /// merge pool catches up rather than throw and leave the sequence pointer stuck.
+            /// onStart() only checks parts count with no side effects, so the sink is created once
+            /// and reused across retries.
+            /// Already-acked data must not be rejected by max_partitions_per_insert_block
+            storage->assertNotReadonly();
+            auto sink = std::make_shared<MergeTreeSink>(*storage, metadata, /*max_parts_per_block=*/0, storage_stream.getContext());
+            auto * merge_tree_sink = static_cast<MergeTreeSink *>(sink.get());
+            merge_tree_sink->setSequenceInfo(std::make_shared<SequenceInfo>(seq_pair.first, seq_pair.second, keys));
+            merge_tree_sink->setMissingSequenceRanges(std::move(missing_sequence_ranges));
+
+            while (!isStopped())
             {
-                merge_tree_sink->onStart();
-                break;
+                try
+                {
+                    merge_tree_sink->onStart();
+                    break;
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() != ErrorCodes::TOO_MANY_PARTS)
+                        throw;
+                    LOG_WARNING(
+                        logger,
+                        "Inline commit backpressure sn_range={}-{}: {}, sleeping 1s",
+                        seq_pair.first,
+                        seq_pair.second,
+                        e.message());
+                    sleepForMilliseconds(1000);
+                }
             }
-            catch (const Exception & e)
-            {
-                if (e.code() != ErrorCodes::TOO_MANY_PARTS)
-                    throw;
-                LOG_WARNING(
+
+            if (isStopped())
+                return;
+
+            /// Reset index time here
+            assignIndexTime(block.findByName(ProtonConsts::RESERVED_INDEX_TIME));
+
+            merge_tree_sink->consume(Chunk(block.getColumns(), block.rows()));
+            merge_tree_sink->onFinish();
+            progressSequences(seq_pair);
+        }
+        catch (...)
+        {
+            /// Keys were pre-added in commit(); drop exactly this block's so a later reset+refetch re-accepts it.
+            /// A refetched block lands behind newer keys, so a tail rewind would also drop durable ones.
+            if (auto dropped = idempotent_keys->remove(*keys); dropped > 0)
+                LOG_INFO(
                     logger,
-                    "Inline commit backpressure sn_range={}-{}: {}, sleeping 1s",
+                    "Dropped idempotent keys of failed inline commit sn_range={}-{} dropped={}",
                     seq_pair.first,
                     seq_pair.second,
-                    e.message());
-                sleepForMilliseconds(1000);
-            }
+                    dropped);
+
+            throw;
         }
-
-        if (isStopped())
-            return;
-
-        /// Reset index time here
-        assignIndexTime(block.findByName(ProtonConsts::RESERVED_INDEX_TIME));
-
-        merge_tree_sink->consume(Chunk(block.getColumns(), block.rows()));
-        merge_tree_sink->onFinish();
-        progressSequences(seq_pair);
     }
     else
     {
@@ -980,7 +1022,9 @@ void StreamShardStore::doCommit(
                 [&, commit_data, metadata, this]() mutable {
                     auto & [moved_block, moved_seq, moved_keys, moved_sequence_ranges] = *commit_data;
 
-                    auto sink = storage->write(nullptr, metadata, storage_stream.getContext());
+                    /// Already-acked data must not be rejected by max_partitions_per_insert_block
+                    storage->assertNotReadonly();
+                    auto sink = std::make_shared<MergeTreeSink>(*storage, metadata, /*max_parts_per_block=*/0, storage_stream.getContext());
 
                     /// Setup sequence numbers to persistent them to file system
                     auto * merge_tree_sink = static_cast<MergeTreeSink *>(sink.get());
@@ -1118,8 +1162,9 @@ void StreamShardStore::commit(cluster::SchemaRecordPtrs records, SequenceRanges 
                 {
                     chassert(metadata->getVersion() != rec->schemaVersion());
                     chassert(start_sn >= 0 && end_sn >= start_sn);
-                    doCommit(
-                        std::move(block), std::make_pair(start_sn, end_sn), std::move(keys), std::move(missing_sequence_ranges), metadata);
+                    doCommit(std::move(block), std::make_pair(start_sn, end_sn), std::move(keys), missing_sequence_ranges, metadata);
+                    block.clear();
+                    keys = std::make_shared<IdempotentKeys>();
                 }
 
                 /// restart first block
@@ -1190,7 +1235,7 @@ void StreamShardStore::commit(cluster::SchemaRecordPtrs records, SequenceRanges 
             {
                 /// First commit what we have accumulated
                 chassert(start_sn >= 0 && rec->getSN() >= start_sn);
-                doCommit(std::move(block), std::make_pair(start_sn, end_sn), std::move(keys), std::move(missing_sequence_ranges), metadata);
+                doCommit(std::move(block), std::make_pair(start_sn, end_sn), std::move(keys), missing_sequence_ranges, metadata);
             }
 
             /// Reset state

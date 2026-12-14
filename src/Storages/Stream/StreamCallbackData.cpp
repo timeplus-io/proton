@@ -24,21 +24,9 @@ StreamCallbackData::StreamCallbackData(
         flush_threshold_count_,
         flush_threshold_ms_,
         [store = stream_shard_store_] { return store->maxCommittedSN(); },
+        /// Must propagate: a swallowed failure pins its sn range at the head of outstanding_sns, freezing committed sn
         [store = stream_shard_store_](cluster::SchemaRecordPtrs records, SequenceRanges sequence_ranges)
-        {
-            try
-            {
-                store->commit(std::move(records), std::move(sequence_ranges));
-            }
-            catch (...)
-            {
-                LOG_ERROR(
-                    store->logger,
-                    "Failed to commit data for shard={}, exception={}",
-                    store->shard(),
-                    getCurrentExceptionMessage(true, true));
-            }
-        },
+        { store->commit(std::move(records), std::move(sequence_ranges)); },
         stream_shard_store_->logger)
 {
     stream_shard_store = stream_shard_store_;
