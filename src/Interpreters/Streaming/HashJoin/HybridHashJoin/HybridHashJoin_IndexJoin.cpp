@@ -586,7 +586,8 @@ Block HybridHashJoin::insertLeftBlockAndJoin(Block & left_block)
                 }
                 else
                 {
-                    columns.emplace_back(col_with_type_name.column->cloneEmpty());
+                    /// A const column keeps its value on insertManyDefaults
+                    columns.emplace_back(IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst()));
                     columns.back()->reserve(new_keys_rows);
                     columns.back()->insertManyDefaults(new_keys_rows);
                 }
@@ -607,7 +608,7 @@ Block HybridHashJoin::insertLeftBlockAndJoin(Block & left_block)
                     auto is_key_column = std::ranges::any_of(key_names, [&](const auto & name) { return name == col_with_type_name.name; });
                     if (is_key_column)
                     {
-                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty());
+                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst());
                         key_col->reserve(retracted_rows);
                         key_col->insertManyDefaults(retracted_rows);
                         col_with_type_name.column = std::move(key_col);
@@ -689,7 +690,8 @@ Block HybridHashJoin::insertRightBlockAndJoin(Block & right_block)
                 }
                 else
                 {
-                    columns.emplace_back(col_with_type_name.column->cloneEmpty());
+                    /// A const column keeps its value on insertManyDefaults
+                    columns.emplace_back(IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst()));
                     columns.back()->reserve(new_keys_rows);
                     columns.back()->insertManyDefaults(new_keys_rows);
                 }
@@ -710,7 +712,7 @@ Block HybridHashJoin::insertRightBlockAndJoin(Block & right_block)
                     auto is_key_column = std::ranges::any_of(key_names, [&](const auto & name) { return name == col_with_type_name.name; });
                     if (is_key_column)
                     {
-                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty());
+                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst());
                         key_col->reserve(retracted_rows);
                         key_col->insertManyDefaults(retracted_rows);
                         col_with_type_name.column = std::move(key_col);
