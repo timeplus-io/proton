@@ -1,3 +1,4 @@
+include (CheckCSourceCompiles)
 include (CheckIncludeFiles)
 include (CheckTypeSize)
 include (CheckSymbolExists)
@@ -35,12 +36,33 @@ endif ()
 # on `defined(HAVE_ARM64E_PTRAUTH)`. fficonfig.h.in used to emit
 # `#define HAVE_ARM64E_PTRAUTH 0`, which still satisfies defined() and made
 # Linux aarch64 compile PAC instructions (pacib/blraaz/...) with
-# -march=armv8-a+crc, failing the assembler. Only define it where the arm64e
-# ABI actually applies: Darwin arm64. Linux aarch64 takes the no-PAC path,
-# matching upstream libffi's configure.ac (HAVE_ARM64E_PTRAUTH is set only
-# when __has_feature(ptrauth_calls)).
-if ("${TARGET}" STREQUAL "ARM64" AND OS_DARWIN)
-    set (HAVE_ARM64E_PTRAUTH 1)
+# -march=armv8-a+crc, failing the assembler. Match upstream libffi's
+# configure.ac: define it only when the compiler exposes the arm64e
+# pointer-authentication ABI (__has_feature(ptrauth_calls)). That is true for
+# arm64e-apple-darwin and false for plain arm64 macOS and aarch64 Linux, so
+# both take libffi's no-PAC path.
+#
+# The result variable is LIBFFI_HAVE_ARM64E_PTRAUTH, not HAVE_ARM64E_PTRAUTH:
+# check_c_source_compiles compiles the probe with -D<resultVar>, which would
+# define HAVE_ARM64E_PTRAUTH and make the #ifndef below always succeed.
+if ("${TARGET}" STREQUAL "ARM64")
+    check_c_source_compiles ([=[
+        #ifdef __clang__
+        #  if __has_feature(ptrauth_calls)
+        #    define LIBFFI_PTRAUTH_SUPPORTED 1
+        #  endif
+        #endif
+
+        #ifndef LIBFFI_PTRAUTH_SUPPORTED
+        #  error Pointer authentication not supported
+        #endif
+
+        int main(void) { return 0; }
+    ]=] LIBFFI_HAVE_ARM64E_PTRAUTH)
+
+    if (LIBFFI_HAVE_ARM64E_PTRAUTH)
+        set (HAVE_ARM64E_PTRAUTH 1)
+    endif ()
 endif ()
 
 set (FFI_EXEC_TRAMPOLINE_TABLE 0)

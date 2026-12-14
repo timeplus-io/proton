@@ -34,7 +34,7 @@
 /* Define if your compiler supports pointer authentication.
  * Must be left undefined when unsupported: libffi checks `defined(
  * HAVE_ARM64E_PTRAUTH)`, so a 0-valued define would still select the
- * arm64e asm path. Defined only for Darwin arm64 (see CMakeLists.txt). */
+ * arm64e asm path. Defined only for the arm64e ABI (see CMakeLists.txt). */
 #cmakedefine HAVE_ARM64E_PTRAUTH 1
 
 /* Define if your assembler supports .register. */
