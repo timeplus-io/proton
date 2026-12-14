@@ -153,7 +153,6 @@ void AggregatingTransform::work()
         auto num_rows = current_chunk.getNumRows();
         if (num_rows > 0)
         {
-            many_data->addRowCount(num_rows, current_variant);
             src_rows += num_rows;
             src_bytes += in_bytes;
         }
@@ -245,6 +244,9 @@ std::pair<bool, bool> AggregatingTransform::executeColumns(Chunk & chunk, size_t
 
     /// Blocking finalization during execution on current variant
     std::lock_guard lock{variants_mutex};
+
+    /// Count under `variants_mutex`, otherwise a concurrent finalization may reset it before these rows are aggregated
+    many_data->addRowCount(num_rows, current_variant);
 
     /// A optimization for emit only updates/changes, caching processed key columns since last finalization (acquired \variants_mutex)
     if (keysCacheEnabled())
@@ -636,7 +638,7 @@ void AggregatingTransform::enableKeysCache()
 {
     if (params->params->enable_keys_cache && params->params->keys_size != 0 && params->aggregatorType() == AggregatorType::Memory)
     {
-        keys_cache_enabled = true;
+        many_data->keys_cache_enabled = true;
         if (many_data->processed_keys_columns.empty())
             many_data->processed_keys_columns.resize(many_data->variants.size());
     }
