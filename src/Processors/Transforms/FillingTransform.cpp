@@ -12,6 +12,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
 #include <IO/Operators.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -78,10 +79,14 @@ static FillColumnDescription::StepFunction getStepFunction(const Field & step, c
     {
         if (which.isDate() || which.isDate32())
         {
-            Int64 avg_seconds = step.safeGet<Int64>() * step_kind->toAvgSeconds();
-            if (std::abs(avg_seconds) < 86400)
+            Int64 step_value = step.safeGet<Int64>();
+            Int64 avg_seconds = 0;
+            if (common::mulOverflow(step_value, static_cast<Int64>(step_kind->toAvgSeconds()), avg_seconds))
                 throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                                "Value of step is to low ({} seconds). Must be >= 1 day", std::abs(avg_seconds));
+                                "Overflow in WITH FILL step value");
+            if (avg_seconds > -86400 && avg_seconds < 86400)
+                throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+                                "Value of step is too low ({} seconds). Must be >= 1 day", avg_seconds);
         }
 
         if (which.isDate())
@@ -161,7 +166,18 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
         max_type = Field::Types::Int256;
         to_type = type;
     }
-    else if (isInteger(type) || which.isDate() || which.isDate32() || which.isDateTime())
+    else if (which.isDate() || which.isDateTime())
+    {
+        /// Date and DateTime columns store values as unsigned integers. Keep
+        /// fill bounds in their native range so interval steps can read them
+        /// using the column's underlying type without accepting truncation.
+        max_type = Field::Types::Int64;
+        if (which.isDate())
+            to_type = std::make_shared<DataTypeUInt16>();
+        else
+            to_type = std::make_shared<DataTypeUInt32>();
+    }
+    else if (isInteger(type) || which.isDate32())
     {
         max_type = Field::Types::Int64;
         to_type = std::make_shared<DataTypeInt64>();
@@ -192,10 +208,24 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
         descr.fill_from = convertFieldToTypeOrThrow(descr.fill_from, *to_type);
     if (!descr.fill_to.isNull())
         descr.fill_to = convertFieldToTypeOrThrow(descr.fill_to, *to_type);
-    if (!descr.fill_step.isNull())
-        descr.fill_step = convertFieldToTypeOrThrow(descr.fill_step, *to_type);
-    if (!descr.fill_staleness.isNull())
-        descr.fill_staleness = convertFieldToTypeOrThrow(descr.fill_staleness, *to_type);
+    const bool date_or_datetime = which.isDate() || which.isDateTime();
+    DataTypeInt64 numeric_step_type;
+    /// Keep interval steps as signed counts; range-check numeric steps as Int64
+    /// so an oversized UInt64 cannot wrap during filling.
+    if (!descr.fill_step.isNull() && !(date_or_datetime && descr.step_kind))
+    {
+        if (date_or_datetime)
+            descr.fill_step = convertFieldToTypeOrThrow(descr.fill_step, numeric_step_type);
+        else
+            descr.fill_step = convertFieldToTypeOrThrow(descr.fill_step, *to_type);
+    }
+    if (!descr.fill_staleness.isNull() && !(date_or_datetime && descr.staleness_kind))
+    {
+        if (date_or_datetime)
+            descr.fill_staleness = convertFieldToTypeOrThrow(descr.fill_staleness, numeric_step_type);
+        else
+            descr.fill_staleness = convertFieldToTypeOrThrow(descr.fill_staleness, *to_type);
+    }
 
     descr.step_func = getStepFunction(descr.fill_step, descr.step_kind, type);
     descr.staleness_step_func = getStepFunction(descr.fill_staleness, descr.staleness_kind, type);
