@@ -4,5 +4,3 @@ tags:
   - smoke
   - python_udf
   - python_gramma
-arch:
-  - x86_64

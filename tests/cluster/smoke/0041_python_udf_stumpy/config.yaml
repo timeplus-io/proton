@@ -6,8 +6,6 @@ tags:
   - python_udf_library
   - stumpy
   - bug # https://github.com/timeplus-io/proton-enterprise/issues/7386
-arch:
-  - x86_64
 
 
 setup:

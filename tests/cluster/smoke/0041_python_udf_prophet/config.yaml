@@ -7,8 +7,6 @@ tags:
   - prophet
   - bug # https://github.com/timeplus-io/proton-enterprise/issues/7259
 
-arch:
-  - x86_64
 
 
 setup:

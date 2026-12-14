@@ -5,8 +5,6 @@ tags:
   - python_udf
   - python_udf_library
   - open_ai
-arch:
-  - x86_64
 
 
 setup:

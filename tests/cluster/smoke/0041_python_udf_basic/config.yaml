@@ -4,5 +4,3 @@ tags:
   - smoke
   - python_udf
   - basic
-arch:
-  - x86_64

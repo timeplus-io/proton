@@ -6,8 +6,6 @@ tags:
   - python_udf_library
   - pycaret
   - skip # DB::Exception: UDF running error, detail message: numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject
-arch:
-  - x86_64
 
 
 setup:
