@@ -395,10 +395,14 @@ void StorageMaterializedView::runPipeline() noexcept
         pipeline_state.query_scope.reset();
         pipeline_state.query_context.reset();
 
-        current_status = getPipelineStatus();
-        chassert(current_status == PipelineState::Status::None || current_status == PipelineState::Status::Error);
+        /// Enforce cancelled on exit; before the check since KILL QUERY leaves the loop with a transient status
+        pipeline_state.cancel();
 
-        pipeline_state.cancel(); /// enforce set cancelled when fatal occurred
+        /// Paused is tolerated: a pause is forced from any status, so it can land after DROP's cancel
+        current_status = getPipelineStatus();
+        chassert(
+            current_status == PipelineState::Status::None || current_status == PipelineState::Status::Error
+            || current_status == PipelineState::Status::Paused);
 
         LOG_INFO(logger, "Stopped background pipeline thread with status '{}' for query_id={}", current_status, qid);
 
@@ -1193,7 +1197,17 @@ int StorageMaterializedView::flushAndStop(PipelineState::Status to_status, int64
             /// 2) update status to 'to_status'
             /// 3) interrupt current pipeline execution
             event->set();
-            pipeline_state.updateStatus(to_status);
+            if (to_status == PipelineState::Status::Paused)
+            {
+                pipeline_state.updateStatus(to_status);
+            }
+            else
+            {
+                /// CAS so a concurrent cancel() (e.g. DROP right after ALTER) keeps its terminal status
+                auto expected = PipelineState::Status::Executing;
+                pipeline_state.compareAndUpdateStatus(expected, to_status);
+            }
+
             throw Exception(ErrorCodes::MATERIALIZED_VIEW_STOPPED, "Stopped background pipeline");
         };
 
@@ -1238,6 +1252,11 @@ int StorageMaterializedView::flushAndStop(PipelineState::Status to_status, int64
 
 int StorageMaterializedView::pause(int64_t timeout_ms)
 {
+    /// Pausing before the first pipeline build would leave `validated` unset forever,
+    /// wedging the CREATE path blocked in startup() (and the metadata apply loop with it)
+    if (!pipeline_state.validated.load())
+        return ErrorCodes::RESOURCE_NOT_INITED;
+
     return flushAndStop(PipelineState::Status::Paused, timeout_ms);
 }
 
