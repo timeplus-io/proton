@@ -1,5 +1,5 @@
-proton (3.0.33) unstable; urgency=low
+proton (3.0.34-rc.0) unstable; urgency=low
 
   * Modified source code
 
- -- proton-robot <root@timeplus.io>  Tue, 10 Nov 2026 12:23:33 +0000
+ -- proton-robot <root@timeplus.io>  Mon, 14 Dec 2026 10:24:12 +0000
