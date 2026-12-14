@@ -78,7 +78,7 @@ void CheckpointCoordinator::triggerCheckpointAfter(uint64_t delay_seconds, const
     std::scoped_lock lock(mutex);
     auto iter = queries.find(qid);
     if (iter != queries.end())
-        iter->second->trigger_id = timer_service->add(delay_seconds * 1000, [=, this]() noexcept {
+        iter->second->trigger_id = timer_service->add(/*timeout_ms=*/delay_seconds * 1000, [=, this]() noexcept {
             setThreadName("CkptTrigger");
             triggerCheckpoint(qid);
         });
@@ -508,4 +508,47 @@ void CheckpointCoordinator::resetCurrentCheckpointEpoch(const String & qid)
     }
 }
 
+void CheckpointCoordinator::resetCurrentCheckpointEpochIfMatch(const String & qid, const CheckpointEpoch & expected_epoch)
+{
+    /// Hold both locks together so that the heavy-checkpoint guard and current_epoch are
+    /// updated atomically. A stale checkpoint completion must not clear the guard for a newer epoch.
+    std::lock_guard mutex_lock(mutex);
+    std::lock_guard heavy_checkpointing_lock(heavy_checkpointing_mutex);
+
+    auto iter = queries.find(qid);
+    if (iter == queries.end())
+    {
+        /// Query already deregistered - safe to unconditionally clear the guard since no
+        /// newer epoch for this qid can exist anymore.
+        if (heavy_checkpointing_in_progress.has_value() && *heavy_checkpointing_in_progress == qid)
+        {
+            heavy_checkpointing_in_progress.reset();
+            heavy_checkpointing_start_ts = 0;
+        }
+        return;
+    }
+
+    if (iter->second->current_epoch != expected_epoch)
+    {
+        /// A newer epoch is already in-progress - do NOT clear the heavy-checkpoint guard.
+        LOG_INFO(
+            logger,
+            "Skip resetting epoch for query={}: expected_epoch={} does not match current_epoch={}, "
+            "a newer epoch is already in-progress",
+            qid,
+            expected_epoch,
+            iter->second->current_epoch);
+        return;
+    }
+
+    /// Epoch matches - safe to clear both the guard and the epoch state.
+    if (heavy_checkpointing_in_progress.has_value() && *heavy_checkpointing_in_progress == qid)
+    {
+        heavy_checkpointing_in_progress.reset();
+        heavy_checkpointing_start_ts = 0;
+    }
+
+    iter->second->current_epoch.reset();
+    iter->second->ack_nodes = iter->second->ack_nodes_readonly;
+}
 }

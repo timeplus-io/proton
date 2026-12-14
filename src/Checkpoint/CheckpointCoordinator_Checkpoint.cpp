@@ -230,13 +230,19 @@ bool CheckpointCoordinator::commitCurrentCheckpointEpochWithLock(CheckpointConte
     }
 
     if (iter->second->current_epoch != ckpt_ctx->epoch)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Failed to commit epoch={} for query={}, current_epoch={} last_epoch={}",
+    {
+        /// This can happen in the async replication path when the node steps down (e.g. quorum loss) and
+        /// resetCurrentCheckpointEpoch() races ahead of the async task's completion.
+        /// Treat as a stale / superseded completion: skip the commit and let the next checkpoint cycle recover.
+        LOG_WARNING(
+            logger,
+            "Skip committing stale epoch={} for query={}, current_epoch={} last_epoch={}",
             ckpt_ctx->epoch,
             ckpt_ctx->qid,
             iter->second->current_epoch,
             iter->second->last_epoch);
+        return false;
+    }
 
     iter->second->prepareForNextEpoch();
     resetHeavyCheckpointingInProgress(ckpt_ctx->qid);

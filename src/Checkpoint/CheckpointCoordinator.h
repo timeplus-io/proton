@@ -118,6 +118,9 @@ private:
     TriggerResult doTriggerCheckpoint(CheckpointContextPtr ckpt_ctx, bool flush = false);
 
     void resetCurrentCheckpointEpoch(const String & qid);
+    /// Only resets current_epoch if it still matches \p expected_epoch.
+    /// Use this in async completion paths to avoid clobbering a newer in-progress epoch.
+    void resetCurrentCheckpointEpochIfMatch(const String & qid, const CheckpointEpoch & expected_epoch);
 
     bool isHeavyCheckpoint(const CheckpointContextPtr & ckpt_ctx) const;
     bool checkAndSetHeavyCheckpointingInProgress(const String & qid);
