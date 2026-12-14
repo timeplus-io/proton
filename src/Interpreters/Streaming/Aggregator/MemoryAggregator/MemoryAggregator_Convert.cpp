@@ -1,9 +1,9 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/Streaming/Aggregator/MemoryAggregator/MemoryAggregator.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/scope_guard_safe.h>
-#include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
+#include <Common/logger_useful.h>
+#include <Common/scope_guard_safe.h>
 
 #include <unordered_map>
 
@@ -136,7 +136,13 @@ BlocksList makeChangelogBlocks(BlocksList retract_blocks, BlocksList updated_blo
         std::unordered_map<Int32, BlocksList::iterator> updates_by_bucket;
         updates_by_bucket.reserve(updated_blocks.size());
         for (auto it = updated_blocks.begin(); it != updated_blocks.end(); ++it)
-            updates_by_bucket.emplace(it->info.bucketNum(), it);
+        {
+            [[maybe_unused]] auto [update_it, inserted] = updates_by_bucket.emplace(it->info.bucketNum(), it);
+            /// The pairing below relies on one update block per bucket. If a bucket
+            /// ever yields a second one, emplace would silently keep the first and
+            /// leave the second in the tail, unpaired.
+            chassert(inserted);
+        }
 
         /// Each bucket produces at most one block per side. Downstream holds a
         /// consecutive retract until the next block, so place its update there.
