@@ -194,9 +194,7 @@ add_object_library(clickhouse_processors_transforms Processors/Transforms)
 
 # proton: starts
 add_object_library(clickhouse_server_rest_handlers Server/RestRouterHandlers)
-if (TARGET ch_contrib::grpc)
-    add_object_library(clickhouse_server_rest_handlers Server/Datadog)
-endif()
+add_object_library(clickhouse_server_rest_handlers Server/Datadog)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
 add_object_library(clickhouse_interpreters_aggregator_streaming Interpreters/Streaming/Aggregator)
 add_object_library(clickhouse_interpreters_aggregator_streaming Interpreters/Streaming/Aggregator/HybridAggregator)
@@ -360,7 +358,6 @@ if (USE_V8)
     dbms_target_link_libraries(PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
-# AsynchronousMetrics reads per-disk IO counters from the IOKit registry on macOS
 if (OS_DARWIN)
     dbms_target_link_libraries(PUBLIC "-framework IOKit" "-framework CoreFoundation")
 endif()
