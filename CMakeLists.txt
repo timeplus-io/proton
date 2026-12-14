@@ -78,6 +78,15 @@ string (TOUPPER ${CMAKE_BUILD_TYPE} CMAKE_BUILD_TYPE_UC)
 
 option (ENABLE_FUZZING "Fuzzy testing using libfuzzer" OFF)
 
+# proton: starts
+# Edge/device size-optimized profile (Proton-only; no upstream equivalent).
+# When ON, opts the build out of `-rdynamic` (saving ~86 MiB of
+# .dynsym/.dynstr) at the cost of giving up self-symbolicating backtraces
+# from V8 / glibc / dladdr consumers.
+# Driven by `docker/packager/packager --mini-build`; see MINI_BUILD.md.
+option (MINI_BUILD "Edge/device size-optimized profile (drops -rdynamic, etc.)" OFF)
+# proton: ends
+
 if (ENABLE_FUZZING)
     # Also set WITH_COVERAGE=1 for better fuzzing process
     # By default this is disabled, because fuzzers are built in CI with the clickhouse itself.
@@ -156,21 +165,25 @@ elseif(GLIBC_COMPATIBILITY)
 endif ()
 
 # proton: starts
-# Dynamic symbol export is expensive (~86 MiB of .dynsym/.dynstr on release
-# builds due to templated C++ symbols) and is a prerequisite for the
-# LD_PRELOAD/dlsym collision reported in ClickHouse#43933. Since the
-# getResource()/dlsym resource-loading path has been replaced by C23
-# `#embed` directives that inline resources into `.rodata`, the only
-# remaining consumer of exported symbols is the Python UDF runtime
-# (libpython dlsym() into pip C extensions). Keep `-rdynamic` only when
-# Python is enabled (Proton-specific gating — ENABLE_PYTHON_UDF /
-# ENABLE_PROTON_PYTHON do not exist upstream); otherwise actively drop
-# exports. Matches upstream ClickHouse PR #47475 where Python is absent.
+# Dynamic symbol export (~86 MiB of .dynsym/.dynstr on release builds due
+# to templated C++ symbols) keeps `.dynsym` populated for every runtime
+# symbolizer:
+#   - libpython dlsym() into pip C extensions (Python UDF)
+#   - glibc backtrace_symbols() — V8 base::debug::StackTrace, Poco fatal
+#     handlers, and anything else that prints a self-symbolicating trace
+#   - dladdr() — profilers, jemalloc heap-profile labeling, RTLD_GLOBAL
+#     plugins (Iceberg REST, etc.)
+# The LD_PRELOAD/dlsym collision risk that originally motivated dropping
+# `-rdynamic` (ClickHouse#43933) targeted the getResource()/dlsym
+# resource-loading path, which Proton has since replaced with C23 `#embed`
+# directives that inline resources into `.rodata` — so the collision class
+# no longer applies. Keep `-rdynamic` on for every main build; only the
+# size-optimized edge/device profile (MINI_BUILD) opts out.
 if (OS_LINUX)
-    if (ENABLE_PYTHON_UDF OR ENABLE_PROTON_PYTHON)
-        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -rdynamic")
-    else ()
+    if (MINI_BUILD)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--no-export-dynamic")
+    else ()
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -rdynamic")
     endif ()
 
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--gc-sections")
@@ -427,8 +440,17 @@ set(COMPILER_FLAGS "${COMPILER_FLAGS}")
 # Our built-in unwinder only supports DWARF version up to 4.
 set (DEBUG_INFO_FLAGS "-g -gdwarf-4")
 
+# Disable omit frame pointer compiler optimization using -fno-omit-frame-pointer
+option(DISABLE_OMIT_FRAME_POINTER "Disable omit frame pointer compiler optimization" OFF)
+
+if (DISABLE_OMIT_FRAME_POINTER)
+    set (CMAKE_CXX_FLAGS_ADD "${CMAKE_CXX_FLAGS_ADD} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer")
+    set (CMAKE_C_FLAGS_ADD "${CMAKE_C_FLAGS_ADD} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer")
+    set (CMAKE_ASM_FLAGS_ADD "${CMAKE_ASM_FLAGS_ADD} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer")
+endif()
+
 set (CMAKE_BUILD_COLOR_MAKEFILE          ON)
-set (CMAKE_CXX_FLAGS                     "${CMAKE_CXX_FLAGS} ${COMPILER_FLAGS} ${PLATFORM_EXTRA_CXX_FLAG} ${COMMON_WARNING_FLAGS} ${CXX_WARNING_FLAGS}")
+set (CMAKE_CXX_FLAGS                     "${CMAKE_CXX_FLAGS} ${COMPILER_FLAGS} ${PLATFORM_EXTRA_CXX_FLAG} ${COMMON_WARNING_FLAGS} ${CXX_WARNING_FLAGS} ${CMAKE_CXX_FLAGS_ADD}")
 set (CMAKE_CXX_FLAGS_RELWITHDEBINFO      "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} -O3 ${DEBUG_INFO_FLAGS} ${CMAKE_CXX_FLAGS_ADD}")
 set (CMAKE_CXX_FLAGS_MINSIZEREL          "${CMAKE_CXX_FLAGS_MINSIZEREL} -Os ${DEBUG_INFO_FLAGS} ${CMAKE_CXX_FLAGS_ADD}")
 set (CMAKE_CXX_FLAGS_DEBUG               "${CMAKE_CXX_FLAGS_DEBUG} -O0 ${DEBUG_INFO_FLAGS} ${CMAKE_CXX_FLAGS_ADD}")
@@ -447,6 +469,11 @@ if (COMPILER_CLANG)
     if (OS_DARWIN)
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-U,_inside_main")
+        # proton: starts
+        if (NOT LINKER_NAME MATCHES "apple-darwin-ld$")
+            set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-no_warn_duplicate_libraries")
+        endif ()
+        # proton: ends
     endif()
 
     # Display absolute paths in error messages. Otherwise KDevelop fails to navigate to correct file and opens a new file instead.
@@ -594,6 +621,11 @@ include (GNUInstallDirs)
 if (TARGET global-group)
     install (EXPORT global DESTINATION cmake)
 endif ()
+
+# proton: starts. ENABLE_PROTON_STREAM gates contrib/minizip-ng and src/Tool, so it must exist
+# before those directories are configured; programs/ reuses the same cache entry.
+option (ENABLE_PROTON_STREAM "Offline tool to examine/backup/restore a stream's historical data" OFF)
+# proton: ends
 
 add_subdirectory (contrib EXCLUDE_FROM_ALL)
 

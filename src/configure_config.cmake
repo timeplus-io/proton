@@ -286,6 +286,10 @@ if (TARGET ch_contrib::pulsar)
     set(USE_PULSAR 1)
 endif()
 
+if (TARGET ch_contrib::usearch)
+    set(USE_USEARCH 1)
+endif()
+
 if (ENABLE_TESTING_HARNESS)
     set(USE_TESTING_HARNESS 1)
 endif()

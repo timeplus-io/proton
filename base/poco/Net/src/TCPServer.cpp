@@ -19,6 +19,7 @@
 #include "Poco/Timespan.h"
 #include "Poco/Exception.h"
 #include "Poco/ErrorHandler.h"
+#include "Poco/Message.h"
 
 
 using Poco::ErrorHandler;
@@ -146,6 +147,10 @@ void TCPServer::run()
 							ss.setNoDelay(true);
 						}
 						_pDispatcher->enqueue(ss);
+					}
+					else
+					{
+						ErrorHandler::logMessage(Message::PRIO_WARNING, "Filtered out connection from " + ss.peerAddress().toString());
 					}
 				}
 				catch (Poco::Exception& exc)

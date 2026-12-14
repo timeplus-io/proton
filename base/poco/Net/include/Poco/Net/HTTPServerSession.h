@@ -66,7 +66,7 @@ public:
 private:
 	bool           _firstRequest;
 	Poco::Timespan _keepAliveTimeout;
-	int            _maxKeepAliveRequests;
+	size_t         _maxKeepAliveRequests;
 };
 
 
