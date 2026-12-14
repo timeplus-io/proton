@@ -16,8 +16,6 @@ tags:
   - python_udf_library
   - transformer
   - skip
-arch:
-  - x86_64
 
 
 setup:

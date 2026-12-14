@@ -5,5 +5,3 @@ tags:
   - python_udf
   - venv
 
-arch:
-  - x86_64

@@ -6,8 +6,6 @@ tags:
   - python_udf_library
   - statsforecast
   - skip # DB::Exception: UDF running error, detail message: Numba needs NumPy 2.1 or less. Got NumPy 2.2.
-arch:
-  - x86_64
 
 
 setup:

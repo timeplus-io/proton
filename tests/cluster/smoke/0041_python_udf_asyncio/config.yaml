@@ -4,5 +4,3 @@ tags:
   - smoke
   - python_udf
   - asyncio
-arch:
-  - x86_64

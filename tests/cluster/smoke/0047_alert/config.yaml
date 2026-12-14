@@ -3,8 +3,6 @@ description: Smoke tests covering the alert use cases.
 tags:
   - smoke
   - alert
-arch:
-  - x86_64
 setup:
   scope: case
   steps:
