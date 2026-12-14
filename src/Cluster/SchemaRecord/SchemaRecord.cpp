@@ -119,13 +119,13 @@ void SchemaRecord::deserializeData(DB::ReadBuffer & rb, const SchemaContext & sc
         /// Data
         if (compression_codec == DB::CompressionMethodByte::NONE)
         {
-            SchemaNativeReader reader(schema_version, schema_ctx);
+            const auto & reader = schema_ctx.getOrCreateReader(schema_version);
             reader.read(block, rb, partial);
         }
         else
         {
             DB::CompressedReadBuffer compressed_in = DB::CompressedReadBuffer(rb);
-            SchemaNativeReader reader(schema_version, schema_ctx);
+            const auto & reader = schema_ctx.getOrCreateReader(schema_version);
             reader.read(block, compressed_in, partial);
         }
     }

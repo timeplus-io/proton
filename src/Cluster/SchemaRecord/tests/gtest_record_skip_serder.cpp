@@ -32,6 +32,7 @@ TestSchemaProvider & getTestSchemaProvider()
 cluster::SchemaContext & getTestSchemaContext()
 {
     static cluster::SchemaContext test_schema_ctx(getTestSchemaProvider());
+    test_schema_ctx.readers.clear(); /// disable reader cache to avoid reuse same reader in multiple tests
     return test_schema_ctx;
 }
 

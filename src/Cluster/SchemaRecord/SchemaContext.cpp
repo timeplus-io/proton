@@ -1,4 +1,5 @@
 #include <Cluster/SchemaRecord/SchemaContext.h>
+#include <Cluster/SchemaRecord/SchemaNativeReader.h>
 #include <Cluster/SchemaRecord/SchemaRecord.h>
 
 namespace cluster
@@ -37,10 +38,7 @@ bool SchemaContext::serializableCompatible(uint16_t on_storage_schema_version) c
         return true;
 
     if (schema_version_requested == SchemaRecord::ANY_SCHEMA_VERSION)
-    {
-        chassert(column_positions_requested.positions.empty());
         return true;
-    }
 
     const auto & on_storage_schema = getSchema(on_storage_schema_version);
     auto on_storage_schema_columns = on_storage_schema.columns();
@@ -69,4 +67,13 @@ bool SchemaContext::serializableCompatible(uint16_t on_storage_schema_version) c
     return true;
 }
 
+const SchemaNativeReader & SchemaContext::getOrCreateReader(uint16_t on_storage_schema_version) const
+{
+    auto it = readers.find(on_storage_schema_version);
+    if (it != readers.end())
+        return *(it->second);
+
+    return *readers.emplace(on_storage_schema_version, std::make_shared<SchemaNativeReader>(on_storage_schema_version, *this))
+                .first->second;
+}
 }
