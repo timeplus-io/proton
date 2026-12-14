@@ -252,10 +252,13 @@ bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedTTLs() const
     return false;
 }
 
-std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max)
+/// proton: starts. The upstream selectTTLDescriptionForTTLInfos body now lives here, returning a
+/// pointer instead of copying; the original name below wraps it.
+const TTLDescription *
+findTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max)
 {
     time_t best_ttl_time = 0;
-    TTLDescriptions::const_iterator best_entry_it;
+    const TTLDescription * best_entry = nullptr;
     for (auto ttl_entry_it = descriptions.begin(); ttl_entry_it != descriptions.end(); ++ttl_entry_it)
     {
         auto ttl_info_it = ttl_info_map.find(ttl_entry_it->result_column);
@@ -274,13 +277,19 @@ std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(const TTLDescripti
         if (ttl_time <= current_time
                 && best_ttl_time <= ttl_time)
         {
-            best_entry_it = ttl_entry_it;
+            best_entry = &*ttl_entry_it;
             best_ttl_time = ttl_time;
         }
     }
 
-    return best_ttl_time ? *best_entry_it : std::optional<TTLDescription>();
+    return best_ttl_time ? best_entry : nullptr;
 }
 
-
+std::optional<TTLDescription>
+selectTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max)
+{
+    const auto * ttl = findTTLDescriptionForTTLInfos(descriptions, ttl_info_map, current_time, use_max);
+    return ttl ? std::optional<TTLDescription>(*ttl) : std::nullopt;
+}
+/// proton: ends
 }

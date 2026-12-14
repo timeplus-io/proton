@@ -448,19 +448,34 @@ CurrentlyMergingPartsTagger::CurrentlyMergingPartsTagger(
             max_volume_index = std::max(max_volume_index, volume_index);
         }
 
-        reserved_space = storage.balancedReservation(
-            metadata_snapshot,
-            total_size,
-            max_volume_index,
-            future_part->name,
-            future_part->part_info,
-            future_part->parts,
-            &tagger,
-            &ttl_infos);
+        /// proton: starts
+        if (future_part->merge_before_ttl_move)
+        {
+            /// Keep intermediate compaction results on the source volume. If they
+            /// reached the no-merge TTL destination here, they could not participate
+            /// in the next bounded merge and the mover would strand multiple parts.
+            /// On failure (e.g. max_data_part_size_bytes rejects the merged size),
+            /// fall through to the generic chain below instead of stalling the merge.
+            reserved_space = storage.tryReserveSpace(total_size, storage.getStoragePolicy()->getVolume(max_volume_index));
+        }
 
         if (!reserved_space)
-            reserved_space
-                = storage.tryReserveSpacePreferringTTLRules(metadata_snapshot, total_size, ttl_infos, time(nullptr), max_volume_index);
+        {
+            reserved_space = storage.balancedReservation(
+                metadata_snapshot,
+                total_size,
+                max_volume_index,
+                future_part->name,
+                future_part->part_info,
+                future_part->parts,
+                &tagger,
+                &ttl_infos);
+
+            if (!reserved_space)
+                reserved_space
+                    = storage.tryReserveSpacePreferringTTLRules(metadata_snapshot, total_size, ttl_infos, time(nullptr), max_volume_index);
+        }
+        /// proton: ends
     }
 
     if (!reserved_space)
@@ -864,6 +879,125 @@ void StorageMergeTree::loadMutations()
         increment.value = std::max(increment.value.load(), current_mutations_by_version.rbegin()->first);
 }
 
+/// proton: starts. canMergeParts is the former selectPartsToMerge can_merge lambda,
+/// extracted so the defer-before-TTL-move path shares one merge predicate.
+bool StorageMergeTree::canMergeParts(
+    const DataPartPtr & left,
+    const DataPartPtr & right,
+    std::unique_lock<std::mutex> & lock,
+    const MergeTreeTransaction * tx,
+    String * disable_reason,
+    bool include_merging_mutating_parts) const
+{
+    if (tx)
+    {
+        /// Cannot merge parts if some of them are not visible in current snapshot
+        /// TODO Transactions: We can use simplified visibility rules (without CSN lookup) here
+        if ((left && !left->version.isVisible(tx->getSnapshot(), Tx::EmptyTID))
+            || (right && !right->version.isVisible(tx->getSnapshot(), Tx::EmptyTID)))
+        {
+            if (disable_reason)
+                *disable_reason = "Some part is not visible in transaction";
+            return false;
+        }
+
+        /// Do not try to merge parts that are locked for removal (merge will probably fail)
+        if ((left && left->version.isRemovalTIDLocked()) || (right && right->version.isRemovalTIDLocked()))
+        {
+            if (disable_reason)
+                *disable_reason = "Some part is locked for removal in another concurrent transaction";
+            return false;
+        }
+    }
+
+    /// This predicate is checked for the first part of each range.
+    /// (left = nullptr, right = "first part of partition")
+    if (!left)
+    {
+        if (!include_merging_mutating_parts && currently_merging_mutating_parts.contains(right))
+        {
+            if (disable_reason)
+                *disable_reason = "Some part currently in a merging or mutating process";
+            return false;
+        }
+        return true;
+    }
+
+    if (!include_merging_mutating_parts
+        && (currently_merging_mutating_parts.contains(left) || currently_merging_mutating_parts.contains(right)))
+    {
+        if (disable_reason)
+            *disable_reason = "Some part currently in a merging or mutating process";
+        return false;
+    }
+
+    if (getCurrentMutationVersion(left, lock) != getCurrentMutationVersion(right, lock))
+    {
+        if (disable_reason)
+            *disable_reason = "Some parts have different mutation version";
+        return false;
+    }
+
+    if (!partsContainSameProjections(left, right))
+    {
+        if (disable_reason)
+            *disable_reason = "Some parts contain different projections";
+        return false;
+    }
+
+    auto max_possible_level = getMaxLevelInBetween(left, right);
+    if (max_possible_level > std::max(left->info.level, right->info.level))
+    {
+        if (disable_reason)
+            *disable_reason = fmt::format(
+                "There is an outdated part in a gap between two active parts ({}, {}) with merge level {} higher than these active parts "
+                "have",
+                left->name,
+                right->name,
+                max_possible_level);
+        return false;
+    }
+
+    return true;
+}
+
+MergeTreeData::TTLMoveMergePartsToDefer StorageMergeTree::getPartsToDeferBeforeTTLMove() const
+{
+    TTLMoveMergePartsToDefer result;
+    result.metadata_snapshot = getInMemoryMetadataPtr();
+    result.storage_policy_snapshot = getStoragePolicy();
+    result.current_time = time(nullptr);
+
+    /// If merges are stopped indefinitely, deferring would deadlock the moves.
+    const auto max_parts_to_merge_at_once = getSettings()->max_parts_to_merge_at_once;
+    if (merger_mutator->merges_blocker.isCancelled() || !result.storage_policy_snapshot->hasAnyVolumeWithDisabledMerges()
+        || !result.metadata_snapshot->hasAnyMoveTTL() || (max_parts_to_merge_at_once && max_parts_to_merge_at_once < 2))
+        return result;
+
+    std::unique_lock lock(currently_processing_in_background_mutex);
+    auto can_merge
+        = [this, &lock](const DataPartPtr & left, const DataPartPtr & right, const MergeTreeTransaction * txn, String * disable_reason) {
+              return canMergeParts(left, right, lock, txn, disable_reason, true);
+          };
+
+    /// Ignore transient pool occupancy: a busy pool means mergeable parts wait for
+    /// a free slot. The selector applies a snapshotted per-source-volume disk cap.
+    const auto max_source_parts_size = static_cast<UInt64>(getSettings()->max_bytes_to_merge_at_max_space_in_pool);
+    if (max_source_parts_size == 0)
+        return result;
+
+    result.active_parts_snapshot.emplace();
+    result.parts = merger_mutator->getPartsToDeferBeforeTTLMove(
+        can_merge,
+        max_source_parts_size,
+        result.metadata_snapshot,
+        result.storage_policy_snapshot,
+        result.current_time,
+        &*result.active_parts_snapshot);
+    return result;
+}
+/// proton: ends
+
 std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMerge(
     const StorageMetadataPtr & metadata_snapshot,
     bool aggressive,
@@ -887,75 +1021,12 @@ std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMerge(
     CurrentlyMergingPartsTaggerPtr merging_tagger;
     MergeList::EntryPtr merge_entry;
 
-    auto can_merge = [this, &lock](const DataPartPtr & left, const DataPartPtr & right, const MergeTreeTransaction * tx, String * disable_reason) -> bool
-    {
-        if (tx)
-        {
-            /// Cannot merge parts if some of them are not visible in current snapshot
-            /// TODO Transactions: We can use simplified visibility rules (without CSN lookup) here
-            if ((left && !left->version.isVisible(tx->getSnapshot(), Tx::EmptyTID))
-                    || (right && !right->version.isVisible(tx->getSnapshot(), Tx::EmptyTID)))
-            {
-                if (disable_reason)
-                    *disable_reason = "Some part is not visible in transaction";
-                return false;
-            }
-
-            /// Do not try to merge parts that are locked for removal (merge will probably fail)
-            if ((left && left->version.isRemovalTIDLocked())
-                    || (right && right->version.isRemovalTIDLocked()))
-            {
-                if (disable_reason)
-                    *disable_reason = "Some part is locked for removal in another cuncurrent transaction";
-                return false;
-            }
-        }
-
-        /// This predicate is checked for the first part of each range.
-        /// (left = nullptr, right = "first part of partition")
-        if (!left)
-        {
-            if (currently_merging_mutating_parts.contains(right))
-            {
-                if (disable_reason)
-                    *disable_reason = "Some part currently in a merging or mutating process";
-                return false;
-            }
-            else
-                return true;
-        }
-
-        if (currently_merging_mutating_parts.contains(left) || currently_merging_mutating_parts.contains(right))
-        {
-            if (disable_reason)
-                *disable_reason = "Some part currently in a merging or mutating process";
-            return false;
-        }
-
-        if (getCurrentMutationVersion(left, lock) != getCurrentMutationVersion(right, lock))
-        {
-            if (disable_reason)
-                *disable_reason = "Some parts have differ mmutatuon version";
-            return false;
-        }
-
-        if (!partsContainSameProjections(left, right))
-        {
-            if (disable_reason)
-                *disable_reason = "Some parts contains differ projections";
-            return false;
-        }
-
-        auto max_possible_level = getMaxLevelInBetween(left, right);
-        if (max_possible_level > std::max(left->info.level, right->info.level))
-        {
-            if (disable_reason)
-                *disable_reason = fmt::format("There is an outdated part in a gap between two active parts ({}, {}) with merge level {} higher than these active parts have", left->name, right->name, max_possible_level);
-            return false;
-        }
-
-        return true;
-    };
+    /// proton: starts
+    auto can_merge
+        = [this, &lock](const DataPartPtr & left, const DataPartPtr & right, const MergeTreeTransaction * tx, String * disable_reason) {
+              return canMergeParts(left, right, lock, tx, disable_reason);
+          };
+    /// proton: ends
 
     SelectPartsDecision select_decision = SelectPartsDecision::CANNOT_SELECT;
 

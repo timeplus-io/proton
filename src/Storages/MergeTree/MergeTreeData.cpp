@@ -20,8 +20,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
-#include <DataTypes/hasNullable.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/ObjectUtils.h>
 #include <Disks/createVolume.h>
 #include <Disks/ObjectStorages/DiskObjectStorage.h>
@@ -83,8 +83,6 @@
 
 #include <ranges>
 
-#include <base/insertAtEnd.h>
-#include <base/sort.h>
 #include <base/defines.h>
 #include <base/insertAtEnd.h>
 #include <base/isSharedPtrUnique.h>
@@ -1515,7 +1513,6 @@ std::vector<MergeTreeData::LoadPartResult> MergeTreeData::loadDataPartsFromDisk(
     pool.wait();
     return loaded_parts;
 }
-
 
 void MergeTreeData::loadDataPartsFromWAL(MutableDataPartsVector & parts_from_wal)
 {
@@ -5701,9 +5698,11 @@ ReservationPtr MergeTreeData::tryReserveSpacePreferringTTLRules(
     return reservation;
 }
 
-SpacePtr MergeTreeData::getDestinationForMoveTTL(const TTLDescription & move_ttl) const
+/// proton: starts. Optional policy_snapshot keeps TTL destination checks consistent
+/// with the policy captured by the caller.
+SpacePtr MergeTreeData::getDestinationForMoveTTL(const TTLDescription & move_ttl, const StoragePolicyPtr & policy_snapshot) const
 {
-    auto policy = getStoragePolicy();
+    auto policy = policy_snapshot ? policy_snapshot : getStoragePolicy();
     if (move_ttl.destination_type == DataDestinationType::VOLUME)
         return policy->tryGetVolumeByName(move_ttl.destination_name);
     else if (move_ttl.destination_type == DataDestinationType::DISK)
@@ -5711,6 +5710,27 @@ SpacePtr MergeTreeData::getDestinationForMoveTTL(const TTLDescription & move_ttl
     else
         return {};
 }
+
+bool MergeTreeData::isTTLMoveDestinationWithMergesDisabled(const TTLDescription & move_ttl, const StoragePolicyPtr & policy_snapshot) const
+{
+    auto policy = policy_snapshot ? policy_snapshot : getStoragePolicy();
+    auto destination = getDestinationForMoveTTL(move_ttl, policy);
+    if (!destination)
+        return false;
+
+    if (destination->isVolume())
+        return std::static_pointer_cast<IVolume>(destination)->areMergesAvoided();
+
+    if (destination->isDisk())
+    {
+        auto disk = std::static_pointer_cast<IDisk>(destination);
+        if (auto volume = policy->tryGetVolumeByDiskName(disk->getName()))
+            return volume->areMergesAvoided();
+    }
+
+    return false;
+}
+/// proton: ends
 
 bool MergeTreeData::shouldPerformTTLMoveOnInsert(const SpacePtr & move_destination) const
 {
@@ -5728,19 +5748,26 @@ bool MergeTreeData::shouldPerformTTLMoveOnInsert(const SpacePtr & move_destinati
     return false;
 }
 
-bool MergeTreeData::isPartInTTLDestination(const TTLDescription & ttl, const IMergeTreeDataPart & part) const
+/// proton: starts. Rewritten on top of getDestinationForMoveTTL so a missing destination
+/// yields false instead of throwing on a stale policy.
+bool MergeTreeData::isPartInTTLDestination(
+    const TTLDescription & ttl, const IMergeTreeDataPart & part, const StoragePolicyPtr & policy_snapshot) const
 {
-    auto policy = getStoragePolicy();
-    if (ttl.destination_type == DataDestinationType::VOLUME)
-    {
-        for (const auto & disk : policy->getVolumeByName(ttl.destination_name)->getDisks())
+    auto destination = getDestinationForMoveTTL(ttl, policy_snapshot);
+    if (!destination)
+        return false;
+
+    if (destination->isVolume())
+        for (const auto & disk : std::static_pointer_cast<IVolume>(destination)->getDisks())
             if (disk->getName() == part.getDataPartStorage().getDiskName())
                 return true;
-    }
-    else if (ttl.destination_type == DataDestinationType::DISK)
-        return policy->getDiskByName(ttl.destination_name)->getName() == part.getDataPartStorage().getDiskName();
+
+    if (destination->isDisk())
+        return std::static_pointer_cast<IDisk>(destination)->getName() == part.getDataPartStorage().getDiskName();
+
     return false;
 }
+/// proton: ends
 
 CompressionCodecPtr MergeTreeData::getCompressionCodecForPart(size_t part_size_compressed, const IMergeTreeDataPart::TTLInfos & ttl_infos, time_t current_time) const
 {
@@ -7460,7 +7487,13 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
     if (parts_mover.moves_blocker.isCancelled())
         return false;
 
-    auto moving_tagger = selectPartsForMove();
+    /// proton: starts
+    auto ttl_move_merge_parts = getPartsToDeferBeforeTTLMove();
+    if (!ttl_move_merge_parts.parts.empty())
+        background_operations_assignee->trigger();
+
+    auto moving_tagger = selectPartsForMove(ttl_move_merge_parts);
+    /// proton: ends
     if (moving_tagger->parts_to_move.empty())
         return false;
 
@@ -7496,9 +7529,15 @@ bool MergeTreeData::movePartsToSpace(const DataPartsVector & parts, SpacePtr spa
     return moveParts(moving_tagger, read_settings, write_settings, /* wait_for_move_if_zero_copy= */ true);
 }
 
-MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
+/// proton: starts. Signature and body extended with the defer-before-TTL-move snapshot.
+MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove(const TTLMoveMergePartsToDefer & ttl_move_merge_parts)
 {
     MergeTreeMovingParts parts_to_move;
+
+    /// ALTER/config reload may replace the policy while the defer decision is in flight.
+    if (ttl_move_merge_parts.storage_policy_snapshot != getStoragePolicy()
+        || ttl_move_merge_parts.metadata_snapshot != getInMemoryMetadataPtr())
+        return std::make_shared<CurrentlyMovingPartsTagger>(std::move(parts_to_move), *this);
 
     auto can_move = [this](const DataPartPtr & part, String * reason) -> bool
     {
@@ -7518,9 +7557,25 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
 
     std::lock_guard moving_lock(moving_parts_mutex);
 
-    parts_mover.selectPartsForMove(parts_to_move, can_move, moving_lock);
+    parts_mover.selectPartsForMove(
+        parts_to_move,
+        can_move,
+        moving_lock,
+        ttl_move_merge_parts.parts,
+        ttl_move_merge_parts.active_parts_snapshot,
+        ttl_move_merge_parts.metadata_snapshot,
+        ttl_move_merge_parts.storage_policy_snapshot,
+        ttl_move_merge_parts.current_time);
+
+    /// Drop reservations and retry next pass if ALTER/config reload changed the
+    /// metadata or policy during selection.
+    if (ttl_move_merge_parts.storage_policy_snapshot != getStoragePolicy()
+        || ttl_move_merge_parts.metadata_snapshot != getInMemoryMetadataPtr())
+        parts_to_move.clear();
+
     return std::make_shared<CurrentlyMovingPartsTagger>(std::move(parts_to_move), *this);
 }
+/// proton: ends
 
 MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(const DataPartsVector & parts, SpacePtr space)
 {
@@ -8102,7 +8157,7 @@ CurrentlySubmergingEmergingTagger::~CurrentlySubmergingEmergingTagger()
         if (!storage.currently_submerging_big_parts.contains(part))
         {
             LOG_ERROR(log, "currently_submerging_big_parts doesn't contain part {} to erase. This is a bug", part->name);
-            assert(false);
+            chassert(false);
         }
         else
             storage.currently_submerging_big_parts.erase(part);

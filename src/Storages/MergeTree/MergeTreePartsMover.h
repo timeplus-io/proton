@@ -47,7 +47,14 @@ public:
     bool selectPartsForMove(
         MergeTreeMovingParts & parts_to_move,
         const AllowedMovingPredicate & can_move,
-        const std::lock_guard<std::mutex> & moving_parts_lock);
+        const std::lock_guard<std::mutex> & moving_parts_lock,
+        /// proton: starts
+        const NameSet & parts_to_defer_for_ttl_merge,
+        const std::optional<MergeTreeDataPartsVector> & active_parts_snapshot,
+        const StorageMetadataPtr & metadata_snapshot,
+        const StoragePolicyPtr & storage_policy_snapshot,
+        time_t current_time);
+        /// proton: ends
 
     /// Copies part to selected reservation in detached folder. Throws exception if part already exists.
     MergeTreeMutableDataPartPtr clonePart(const MergeTreeMoveEntry & moving_part, const ReadSettings & read_settings, const WriteSettings & write_settings) const;

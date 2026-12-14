@@ -218,6 +218,18 @@ private:
     UInt64 getCurrentMutationVersion(
         const DataPartPtr & part, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
 
+    /// proton: starts
+    bool canMergeParts(
+        const DataPartPtr & left,
+        const DataPartPtr & right,
+        std::unique_lock<std::mutex> & currently_processing_in_background_mutex_lock,
+        const MergeTreeTransaction * txn,
+        String * disable_reason,
+        bool include_merging_mutating_parts = false) const;
+
+    TTLMoveMergePartsToDefer getPartsToDeferBeforeTTLMove() const override;
+    /// proton: ends
+
     /// Returns the maximum level of all outdated parts in a range (left; right), or 0 in case if empty range.
     /// Merges have to be aware of the outdated part's levels inside designated merge range.
     /// When two parts all_1_1_0, all_3_3_0 are merged into all_1_3_1, the gap between those parts have to be verified.

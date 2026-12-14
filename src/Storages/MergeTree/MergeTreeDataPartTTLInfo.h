@@ -88,4 +88,9 @@ struct MergeTreeDataPartTTLInfos
 /// Selects the most appropriate TTLDescription using TTL info and current time.
 std::optional<TTLDescription> selectTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max);
 
+/// proton: starts
+/// Avoids copying TTLDescription; the pointer remains valid while descriptions is unchanged.
+const TTLDescription *
+findTTLDescriptionForTTLInfos(const TTLDescriptions & descriptions, const TTLInfoMap & ttl_info_map, time_t current_time, bool use_max);
+/// proton: ends
 }
