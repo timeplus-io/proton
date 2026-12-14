@@ -65,7 +65,16 @@ if ("${TARGET}" STREQUAL "ARM64")
     endif ()
 endif ()
 
-set (FFI_EXEC_TRAMPOLINE_TABLE 0)
+# Apple arm targets cannot map anonymous memory PROT_EXEC, so closures must go
+# through the trampoline table instead of the dlmalloc'd trampoline (which
+# lands in non-executable heap and faults on first call). Mirrors upstream
+# configure.ac, which sets FFI_EXEC_TRAMPOLINE_TABLE=1 for *arm*-apple-* and
+# aarch64-apple-*.
+if (OS_DARWIN AND ("${TARGET}" STREQUAL "ARM64" OR "${TARGET}" STREQUAL "ARM"))
+    set (FFI_EXEC_TRAMPOLINE_TABLE 1)
+else ()
+    set (FFI_EXEC_TRAMPOLINE_TABLE 0)
+endif ()
 
 if (OS_LINUX)
     set (EH_FRAME_FLAGS "a")
