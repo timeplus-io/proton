@@ -1,0 +1,9 @@
+====== chained ======
+1	a	0	0	0
+1	a	1	0	100
+1	a	1	1	100
+====== agg ======
+left	1	7	1
+full	1	7	1
+left_hybrid	1	7	1
+full_hybrid	1	7	1

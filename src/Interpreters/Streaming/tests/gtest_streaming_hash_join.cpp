@@ -4739,3 +4739,216 @@ TEST(StreamingHashJoin, AppendLeftRangeJoinAppendWithMaxBuckets)
         },
         local_context);
 }
+
+namespace
+{
+/// Drives `stream JOIN versioned_kv` through a JoinTransform. It owns the feeding / draining ports since `connect` requires ports with a processor
+class EnrichmentJoinTransformDriver final : public IProcessor
+{
+public:
+    EnrichmentJoinTransformDriver(
+        Block left_header_, Block right_header_, Block output_header_, Streaming::HashJoinPtr join, ContextPtr context_)
+        : IProcessor({output_header_}, {left_header_, right_header_}, ProcessorID::InvalidID)
+        , context(std::move(context_))
+        , left_header(std::move(left_header_))
+        , right_header(std::move(right_header_))
+        , output_header(std::move(output_header_))
+        , transform(std::make_shared<Streaming::JoinTransform>(
+              left_header,
+              right_header,
+              output_header,
+              std::move(join),
+              0,
+              DEFAULT_BLOCK_SIZE,
+              context->getSettingsRef().join_max_buffered_bytes))
+    {
+        connect(outputs.front(), transform->getInputs().front());
+        connect(outputs.back(), transform->getInputs().back());
+        connect(transform->getOutputs().front(), inputs.front());
+        inputs.front().setNeeded();
+    }
+
+    static EnrichmentJoinTransformDriver create(std::string_view hash_join_type)
+    {
+        auto context = Context::createCopy(getContext().context);
+        context->setSetting("default_hash_join", String(hash_join_type));
+
+        Block left_header = prepareBlock(/*types*/ {"int", "int"}, /*no data*/ "", context);
+        Block right_header = prepareBlockWithDelta(/*types*/ {"int", "int", "int8"}, /*no data*/ "", context);
+        auto table_join = initTableJoin(
+            "inner",
+            "all",
+            "t1.col_1 = t2.col_1",
+            left_header,
+            Streaming::DataStreamSemantic::Append,
+            right_header,
+            Streaming::DataStreamSemantic::Changelog,
+            context);
+
+        for (auto & column : right_header)
+            column.name = "t2." + column.name;
+        right_header = Block(right_header.getColumnsWithTypeAndName());
+
+        auto join = std::dynamic_pointer_cast<Streaming::IHashJoin>(
+            initHashJoin(table_join, left_header, right_header, context->getSettingsRef().keep_versions, context));
+        auto output_header = Streaming::JoinTransform::transformHeader(left_header.cloneEmpty(), join);
+        return EnrichmentJoinTransformDriver(left_header, right_header, output_header, std::move(join), context);
+    }
+
+    String getName() const override { return "EnrichmentJoinTransformDriver"; }
+    Status prepare() override { return Status::Finished; }
+
+    /// Every chunk of an update but the last is flagged consecutive, e.g. the `-1` chunk of ChangelogConvertTransform
+    void pushLeft(std::string_view values, bool consecutive = false) { push(outputs.front(), left_header, values, consecutive); }
+    void pushRight(std::string_view values, bool consecutive = false) { push(outputs.back(), right_header, values, consecutive); }
+
+    /// Execute one prepare() / work() round of the transform
+    bool step()
+    {
+        auto status = transform->prepare();
+        if (status == IProcessor::Status::Ready)
+            transform->work();
+
+        return status == IProcessor::Status::Ready || status == IProcessor::Status::PortFull;
+    }
+
+    void run()
+    {
+        while (step())
+            drain();
+    }
+
+    Block joined() const { return concatenateBlocks(joined_blocks); }
+
+private:
+    void push(OutputPort & port, const Block & header, std::string_view values, bool consecutive) const
+    {
+        auto block = prepareBlockByHeader(header, values, context);
+        Chunk chunk(block.getColumns(), block.rows());
+        if (consecutive)
+            chunk.setConsecutiveDataFlag();
+
+        port.push(std::move(chunk));
+    }
+
+    void drain()
+    {
+        auto & sink = inputs.front();
+        while (sink.hasData())
+        {
+            auto chunk = sink.pull();
+            if (chunk.hasRows())
+                joined_blocks.push_back(output_header.cloneWithColumns(chunk.detachColumns()));
+        }
+    }
+
+    ContextPtr context;
+    Block left_header;
+    Block right_header;
+    Block output_header;
+    std::shared_ptr<Streaming::JoinTransform> transform;
+    Blocks joined_blocks;
+};
+}
+
+TEST(StreamingHashJoin, AppendInnerAllJoinVersionedKVDefersLeftDuringRightUpdate)
+{
+    for (const auto * hash_join_type : {"memory", "hybrid"})
+    {
+        auto driver = EnrichmentJoinTransformDriver::create(hash_join_type);
+        driver.pushRight("(1, 100, 1)");
+        driver.run();
+
+        /// The left chunk and the `-1` half of the update are pulled in the same round
+        driver.pushLeft("(1, 1)");
+        driver.pushRight("(1, 100, -1)", /*consecutive=*/true);
+        driver.run();
+
+        driver.pushRight("(1, 200, 1)");
+        driver.run();
+
+        auto joined = driver.joined();
+        ASSERT_EQ(joined.rows(), 1) << hash_join_type << ": the left row shall not be dropped during the right update";
+        EXPECT_EQ(joined.getByName("t2.col_2").column->getInt(0), 200) << hash_join_type;
+    }
+}
+
+TEST(StreamingHashJoin, AppendInnerAllJoinVersionedKVDeferredLeftNotStarvedByRightUpdates)
+{
+    for (const auto * hash_join_type : {"memory", "hybrid"})
+    {
+        auto driver = EnrichmentJoinTransformDriver::create(hash_join_type);
+        driver.pushRight("(1, 100, 1)");
+        driver.run();
+
+        driver.pushLeft("(1, 1)");
+        driver.pushRight("(1, 100, -1)", /*consecutive=*/true);
+        driver.run();
+
+        /// Apply the `+1`, then the next update's `-1` is already waiting when the deferred left chunk shall go
+        driver.pushRight("(1, 200, 1)");
+        ASSERT_TRUE(driver.step());
+        driver.pushRight("(1, 200, -1)", /*consecutive=*/true);
+        driver.run();
+
+        driver.pushRight("(1, 300, 1)");
+        driver.run();
+
+        auto joined = driver.joined();
+        ASSERT_EQ(joined.rows(), 1) << hash_join_type;
+        EXPECT_EQ(joined.getByName("t2.col_2").column->getInt(0), 200)
+            << hash_join_type << ": the deferred left row shall be joined before the next right update";
+    }
+}
+
+TEST(StreamingHashJoin, AppendInnerAllJoinVersionedKVDefersLeftDuringRightConsecutiveChain)
+{
+    for (const auto * hash_join_type : {"memory", "hybrid"})
+    {
+        auto driver = EnrichmentJoinTransformDriver::create(hash_join_type);
+        driver.pushRight("(1, 100, 1)");
+        driver.run();
+
+        /// ChangelogTransform splits a mixed `_tp_delta` chunk into a chain longer than one `-1` / `+1` pair
+        driver.pushLeft("(1, 1)");
+        driver.pushRight("(2, 10, 1)", /*consecutive=*/true);
+        driver.run();
+
+        driver.pushRight("(1, 100, -1)", /*consecutive=*/true);
+        driver.run();
+
+        driver.pushRight("(1, 200, 1)");
+        driver.run();
+
+        auto joined = driver.joined();
+        ASSERT_EQ(joined.rows(), 1) << hash_join_type << ": the left row shall not be dropped in the middle of the right update";
+        EXPECT_EQ(joined.getByName("t2.col_2").column->getInt(0), 200) << hash_join_type;
+    }
+}
+
+TEST(StreamingHashJoin, AppendInnerAllJoinVersionedKVPinsRightWhenBothInputsUpdate)
+{
+    for (const auto * hash_join_type : {"memory", "hybrid"})
+    {
+        auto driver = EnrichmentJoinTransformDriver::create(hash_join_type);
+        driver.pushRight("(1, 100, 1)");
+        driver.run();
+
+        /// Both inputs pull the first chunk of an update in the same round
+        driver.pushLeft("(1, 1)", /*consecutive=*/true);
+        driver.pushRight("(1, 100, -1)", /*consecutive=*/true);
+        driver.run();
+
+        driver.pushRight("(1, 200, 1)");
+        driver.run();
+
+        driver.pushLeft("(1, 2)");
+        driver.run();
+
+        auto joined = driver.joined();
+        ASSERT_EQ(joined.rows(), 2) << hash_join_type;
+        for (size_t row = 0; row < joined.rows(); ++row)
+            EXPECT_EQ(joined.getByName("t2.col_2").column->getInt(row), 200)
+                << hash_join_type << ": the right update shall be applied before the left one";
+    }
+}
