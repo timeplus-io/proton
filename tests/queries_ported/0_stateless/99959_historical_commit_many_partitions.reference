@@ -1,0 +1,5 @@
+101 partitions in one insert: 102
+150 partitions in one commit batch: 150
+first 256-partition insert: 256
+second 256-partition insert: 512
+third insert held back by max_parts_in_total: 512

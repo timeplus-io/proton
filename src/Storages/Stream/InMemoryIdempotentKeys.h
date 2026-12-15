@@ -7,6 +7,7 @@
 #include <boost/noncopyable.hpp>
 
 #include <deque>
+#include <vector>
 
 namespace Poco
 {
@@ -42,6 +43,9 @@ public:
 
     /// Drops entries with sn > \p max_sn. Assumes sn-ascending order. \return dropped count.
     size_t rewindTo(Int64 max_sn);
+
+    /// Drops exactly \p keys_to_remove wherever they sit; safe when re-consumption broke sn order. \return dropped count.
+    size_t remove(const std::vector<IdempotentKey> & keys_to_remove);
 
     void setMaxIDs(size_t max_ids_) { max_ids = max_ids_; }
 

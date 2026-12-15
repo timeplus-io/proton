@@ -81,6 +81,29 @@ size_t InMemoryIdempotentKeys::rewindTo(Int64 max_sn)
     return dropped;
 }
 
+size_t InMemoryIdempotentKeys::remove(const std::vector<IdempotentKey> & keys_to_remove)
+{
+    std::unique_lock lock(mutex);
+
+    absl::flat_hash_set<std::string_view> to_remove;
+    for (const auto & [_, key] : keys_to_remove)
+        if (keys_index.contains(key))
+            to_remove.emplace(key);
+
+    if (to_remove.empty())
+        return 0;
+
+    /// keys_index views into the deque strings, so erase then rebuild it instead of patching around shifted elements
+    auto dropped = std::erase_if(keys, [&](const auto & elem) { return to_remove.contains(elem.second); });
+    keys_index.clear();
+    for (const auto & [_, key] : keys)
+        keys_index.emplace(key);
+
+    chassert(keys.size() == keys_index.size());
+    has_updates_since_last_serialization = true;
+    return dropped;
+}
+
 size_t InMemoryIdempotentKeys::size() const
 {
     std::shared_lock lock(mutex);

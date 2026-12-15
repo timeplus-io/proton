@@ -5,11 +5,17 @@
 #include <DataTypes/DataTypeString.h>
 #include <Storages/MergeTree/SequenceInfo.h>
 #include <Storages/Stream/StreamCallbackData.h>
+#include <Common/Exception.h>
 
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <utility>
 
+namespace DB::ErrorCodes
+{
+extern const int MEMORY_LIMIT_EXCEEDED;
+}
 
 TEST(CategorizeRecords, SequenceRanges)
 {
@@ -430,4 +436,52 @@ TEST(StreamingRecovery, MidRecoveryCrashIsIdempotent)
     /// The one genuinely new record beyond max_committed_sn is committed once.
     EXPECT_EQ(count[301], 1);
     EXPECT_TRUE(run2.callback.recoveryFinished());
+}
+
+/// A failed commit must surface to the consume loop and leave the callback re-armable: the loop
+/// reconciles the hole set from durable parts, rewinds the reader, and the failed records commit
+/// exactly once on the second pass.
+TEST(StreamingRecovery, CommitFailurePropagatesAndRetryCommitsOnce)
+{
+    bool fail_next = true;
+    std::vector<RecordsSequenceRangesPair> commits;
+
+    SequenceRanges missing;
+    missing.emplace_back(Int64(100), Int64(105));
+
+    constexpr Int64 max_committed_sn = 200;
+
+    StreamCallbackData callback(
+        missing,
+        std::numeric_limits<size_t>::max(),
+        /*flush_threshold_count_=*/1,
+        std::numeric_limits<Int64>::max(),
+        [] { return max_committed_sn; },
+        [&](cluster::SchemaRecordPtrs records, SequenceRanges ranges)
+        {
+            if (std::exchange(fail_next, false))
+                throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "injected");
+
+            commits.emplace_back(std::move(records), std::move(ranges));
+        },
+        getLogger("StreamingRecoveryTest"));
+
+    EXPECT_THROW(callback.commit(makeBatch(100, 110)), Exception);
+    EXPECT_TRUE(commits.empty());
+
+    /// Must not hang on a leaked outstanding commit
+    callback.wait();
+
+    /// Nothing became durable, so reconciliation yields the same hole
+    callback.resetMissingSequenceRanges(missing);
+    callback.commit(makeBatch(100, 201));
+
+    auto count = commitCount(commits);
+
+    for (Int64 sn = 100; sn <= 105; ++sn)
+        EXPECT_EQ(count[sn], 1) << "sn=" << sn;
+
+    EXPECT_EQ(count.count(106), 0);
+    EXPECT_EQ(count[201], 1);
+    EXPECT_TRUE(callback.recoveryFinished());
 }

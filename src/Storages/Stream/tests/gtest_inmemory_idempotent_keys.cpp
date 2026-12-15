@@ -372,3 +372,75 @@ TEST(InMemoryIdempotentKeys, SerializeEmptyObject)
     }
     EXPECT_EQ(keys2.size(), 0u);
 }
+
+TEST(InMemoryIdempotentKeys, RemoveDropsExactKeysWhenSnOrderIsBroken)
+{
+    InMemoryIdempotentKeys keys(100, makeTestLog());
+
+    /// Block A [1-10] and C [21-30] committed; B [11-20] failed, was refetched and re-added behind C
+    std::vector<IdempotentKey> block_b;
+    for (Int64 sn = 1; sn <= 10; ++sn)
+    {
+        String k = "a" + std::to_string(sn);
+        keys.add(sn, k);
+    }
+    for (Int64 sn = 21; sn <= 30; ++sn)
+    {
+        String k = "c" + std::to_string(sn);
+        keys.add(sn, k);
+    }
+    for (Int64 sn = 11; sn <= 20; ++sn)
+    {
+        String k = "b" + std::to_string(sn);
+        keys.add(sn, k);
+        block_b.push_back(keys.lastKey());
+    }
+    ASSERT_EQ(keys.size(), 30u);
+
+    /// B fails again: only B's keys go, C's durable keys stay although they sit below B in the deque
+    EXPECT_EQ(keys.remove(block_b), 10u);
+    EXPECT_EQ(keys.size(), 20u);
+
+    String c = "c25";
+    EXPECT_FALSE(keys.add(25, c));
+    String b = "b15";
+    EXPECT_TRUE(keys.add(15, b));
+    String a = "a3";
+    EXPECT_FALSE(keys.add(3, a));
+}
+
+TEST(InMemoryIdempotentKeys, RemoveIncludesBoundaryTriggerKeyAndIgnoresUnknown)
+{
+    InMemoryIdempotentKeys keys(100, makeTestLog());
+
+    /// commit() pre-adds the record that closes a block before the block is persisted,
+    /// so the failed block's key set carries one trailing key above its sn range
+    std::vector<IdempotentKey> failed_block;
+    for (Int64 sn = 1; sn <= 6; ++sn)
+    {
+        String k = "k" + std::to_string(sn);
+        keys.add(sn, k);
+        if (sn >= 3)
+            failed_block.push_back(keys.lastKey());
+    }
+    failed_block.emplace_back(99, "never-added");
+
+    EXPECT_EQ(keys.remove(failed_block), 4u);
+    EXPECT_EQ(keys.size(), 2u);
+    EXPECT_EQ(keys.remove(failed_block), 0u);
+
+    String k6 = "k6";
+    EXPECT_TRUE(keys.add(6, k6));
+    String k2 = "k2";
+    EXPECT_FALSE(keys.add(2, k2));
+
+    /// Serialization must stay consistent with the rebuilt index
+    WriteBufferFromOwnString wb;
+    keys.serialize(wb, 1);
+    InMemoryIdempotentKeys restored(100, makeTestLog());
+    ReadBufferFromString rb(wb.str());
+    restored.deserialize(rb, 1);
+    EXPECT_EQ(restored.size(), 3u);
+    String k6_again = "k6";
+    EXPECT_FALSE(restored.add(6, k6_again));
+}
