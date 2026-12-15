@@ -30,8 +30,15 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 
+namespace CurrentMetrics
+{
+extern const Metric LocalThread;
+extern const Metric LocalThreadActive;
+}
+
 namespace DB
 {
+
 namespace ErrorCodes
 {
 extern const int OK;

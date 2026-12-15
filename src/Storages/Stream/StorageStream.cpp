@@ -28,8 +28,14 @@
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 
-#include <span>
 #include <ranges>
+#include <span>
+
+namespace CurrentMetrics
+{
+extern const Metric LocalThread;
+extern const Metric LocalThreadActive;
+}
 
 namespace DB
 {

@@ -10,6 +10,12 @@
 #include <Interpreters/Context.h>
 #include <base/ClockUtils.h>
 
+namespace CurrentMetrics
+{
+extern const Metric LocalThread;
+extern const Metric LocalThreadActive;
+}
+
 namespace DB
 {
 namespace ErrorCodes

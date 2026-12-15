@@ -16,13 +16,6 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ThreadPool.h>
 
-namespace CurrentMetrics
-{
-extern const Metric LocalThread;
-extern const Metric LocalThreadActive;
-}
-
-
 namespace DB
 {
 class StorageMergeTree;
@@ -265,6 +258,5 @@ private:
 
     LoggerPtr logger;
 };
-
 
 }
