@@ -1,0 +1,5 @@
+backfill: active parts before optimize 2
+backfill: backfilled rows 2000
+backfill: outdated parts released while the streaming query is still running
+plain: active parts before optimize 2
+plain: outdated parts released while the streaming query is still running

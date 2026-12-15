@@ -88,8 +88,9 @@ private:
     /// Sets up range readers corresponding to data readers
     void initializeRangeReaders();
 
-    const MergeTreeReadPoolPtr pool;
+    MergeTreeReadPoolPtr pool;
     const MergeTreeSelectAlgorithmPtr algorithm;
+    const String processor_name;
 
     const PrewhereInfoPtr prewhere_info;
     const ExpressionActionsSettings actions_settings;

@@ -18,7 +18,7 @@ extern const int RECOVER_CHECKPOINT_FAILED;
 
 namespace
 {
-cluster::SourceColumnsDescription createSourceColumnsDescription(const Names & required_column_names, StorageSnapshotPtr storage_snapshot)
+cluster::SourceColumnsDescription createSourceColumnsDescription(const Names & required_column_names, const StorageSnapshotPtr & storage_snapshot)
 {
     return cluster::SourceColumnsDescription(
         storage_snapshot->getColumnsByNames(
@@ -31,11 +31,9 @@ cluster::SourceColumnsDescription createSourceColumnsDescription(const Names & r
 StreamingStoreSourceBase::StreamingStoreSourceBase(
     const Block & header, const StorageSnapshotPtr & storage_snapshot_, ContextPtr query_context_, LoggerPtr logger_, ProcessorID pid_)
     : Streaming::ISource(header, true, logger_, pid_)
-    , storage_snapshot(
-          std::make_shared<StorageSnapshot>(*storage_snapshot_)) /// We like to make a copy of it since we will mutate the snapshot
     , query_context(std::move(query_context_))
     , header_chunk(header.getColumns(), 0)
-    , columns_desc(createSourceColumnsDescription(header.getNames(), storage_snapshot))
+    , columns_desc(createSourceColumnsDescription(header.getNames(), storage_snapshot_))
 {
     iter = result_chunks_with_sns.begin();
 }

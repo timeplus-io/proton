@@ -1,13 +1,14 @@
-#include "ActionLock.h"
+#include <Common/ActionLock.h>
 #include <Common/ActionBlocker.h>
 
 
 namespace DB
 {
 
-ActionLock::ActionLock(const ActionBlocker & blocker) : counter_ptr(blocker.counter)
+/// proton: starts
+ActionLock::ActionLock(const ActionBlocker & blocker) : counter_ptrs{blocker.counter}
 {
-    if (auto counter = counter_ptr.lock())
+    if (auto counter = counter_ptrs.front().lock())
         ++(*counter);
 }
 
@@ -18,16 +19,27 @@ ActionLock::ActionLock(ActionLock && other) noexcept
 
 ActionLock & ActionLock::operator=(ActionLock && other) noexcept
 {
-    auto lock_lhs = this->counter_ptr.lock();
+    auto lhs_counter_ptrs = std::move(counter_ptrs);
 
-    counter_ptr = std::move(other.counter_ptr);
-    /// After move other.counter_ptr still points to counter, reset it explicitly
-    other.counter_ptr.reset();
+    counter_ptrs = std::move(other.counter_ptrs);
+    /// A moved-from vector is only guaranteed to be in a valid state, clear it explicitly
+    other.counter_ptrs.clear();
 
-    if (lock_lhs)
-        --(*lock_lhs);
+    for (const auto & ptr : lhs_counter_ptrs)
+        if (auto counter = ptr.lock())
+            --(*counter);
 
     return *this;
 }
+
+void ActionLock::merge(ActionLock && other)
+{
+    counter_ptrs.insert(
+        counter_ptrs.end(),
+        std::make_move_iterator(other.counter_ptrs.begin()),
+        std::make_move_iterator(other.counter_ptrs.end()));
+    other.counter_ptrs.clear();
+}
+/// proton: ends
 
 }

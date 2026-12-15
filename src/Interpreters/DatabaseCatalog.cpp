@@ -967,6 +967,11 @@ void DatabaseCatalog::dropTableDataTask()
 
 void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
 {
+    /// proton: starts. Resolve once; the policy stays tracked until this cleanup completes, so by-name lookups (and retries) cannot fail
+    auto table_merge_tree = std::dynamic_pointer_cast<MergeTreeData>(table.table);
+    auto storage_policy = table_merge_tree ? table_merge_tree->getStoragePolicy() : nullptr;
+    /// proton: ends.
+
     if (table.table)
     {
         table.table->drop();
@@ -974,12 +979,11 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
 
     /// Check if we are interested in a particular disk
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
-    auto is_disk_eligible_for_search = [this](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
-    {
+    auto is_disk_eligible_for_search = [this, &storage_policy](DiskPtr disk) {
         bool is_disk_eligible = !disk->isReadOnly();
 
         /// Disk is not actually used by MergeTree table
-        if (is_disk_eligible && storage && !storage->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
+        if (is_disk_eligible && storage_policy && !storage_policy->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
         {
             /// proton: starts. Missing SearchOrphanedPartsDisks part from https://github.com/ClickHouse/ClickHouse/pull/84710
             is_disk_eligible = false;
@@ -994,8 +998,7 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
         String data_path = "store/" + getPathForUUID(table.table_id.uuid);
-        auto table_merge_tree = std::dynamic_pointer_cast<MergeTreeData>(table.table);
-        if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->exists(data_path))
+        if (!is_disk_eligible_for_search(disk) || !disk->exists(data_path))
             continue;
 
         LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
@@ -1007,6 +1010,11 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
 
     removeUUIDMappingFinally(table.table_id.uuid);
     CurrentMetrics::sub(CurrentMetrics::TablesToDropQueueSize, 1);
+
+    /// proton: starts
+    if (storage_policy)
+        removeStoragePolicyInUse(table.table->getStorageID(), storage_policy);
+    /// proton: ends
 }
 
 /// proton : starts

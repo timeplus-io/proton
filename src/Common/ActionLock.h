@@ -1,6 +1,10 @@
 #pragma once
 #include <memory>
 #include <atomic>
+/// proton: starts
+#include <algorithm>
+#include <vector>
+/// proton: ends
 
 
 namespace DB
@@ -27,20 +31,32 @@ public:
 
     bool expired() const
     {
-        return counter_ptr.expired();
+        /// proton: starts
+        return std::ranges::all_of(counter_ptrs, [](const auto & ptr) { return ptr.expired(); });
+        /// proton: ends
     }
+
+    /// proton: starts. Absorb another lock so one ActionLock can hold several blockers,
+    /// e.g. one lock per shard of a multi-shard stream.
+    void merge(ActionLock && other);
+    /// proton: ends
 
     ~ActionLock()
     {
-        if (auto counter = counter_ptr.lock())
-            --(*counter);
+        /// proton: starts
+        for (const auto & ptr : counter_ptrs)
+            if (auto counter = ptr.lock())
+                --(*counter);
+        /// proton: ends
     }
 
 private:
     using Counter = std::atomic<int>;
     using CounterWeakPtr = std::weak_ptr<Counter>;
 
-    CounterWeakPtr counter_ptr;
+    /// proton: starts
+    std::vector<CounterWeakPtr> counter_ptrs;
+    /// proton: ends
 };
 
 }

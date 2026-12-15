@@ -16,6 +16,7 @@
 
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
@@ -602,6 +603,12 @@ ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(const A
     return ConstraintsDescription{constraints_data};
 }
 
+static Block getAsSelectSampleBlock(const ASTCreateQuery & create, ContextPtr context)
+{
+    return InterpreterSelectWithUnionQuery::getSampleBlock(
+        create.select->clone(), context, false /* is_subquery */, nullptr /*output_data_stream_semantic*/, create.isParameterizedView());
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create) const
 {
     TableProperties properties;
@@ -655,12 +662,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (create.isParameterizedView())
             return properties;
 
-        Block as_select_sample = InterpreterSelectWithUnionQuery::getSampleBlock(
-            create.select->clone(),
-            getContext(),
-            false /* is_subquery */,
-            nullptr /*output_data_stream_semantic*/,
-            create.isParameterizedView());
+        Block as_select_sample = getAsSelectSampleBlock(create, getContext());
         properties.columns = ColumnsDescription(as_select_sample.getNamesAndTypesList());
     }
     else if (create.as_table_function)
@@ -1440,6 +1442,23 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create)
         auto insert = std::make_shared<ASTInsertQuery>();
         insert->table_id = {create.getDatabase(), create.getTable(), create.uuid};
         insert->select = create.select->clone();
+
+        /// proton: starts
+        /// The auto-added _tp_time/_tp_sn widen the target beyond the SELECT header, so fill the leading target
+        /// columns positionally (declared or inferred) and let the reserved ones take their defaults
+        auto table = DatabaseCatalog::instance().getTable(insert->table_id, getContext());
+        auto target_names = table->getInMemoryMetadataPtr()->getSampleBlockNonMaterialized().getNames();
+        auto select_columns = getAsSelectSampleBlock(create, getContext()).columns();
+        if (select_columns < target_names.size())
+            target_names.resize(select_columns);
+
+        auto columns = std::make_shared<ASTExpressionList>();
+        for (const auto & name : target_names)
+            columns->children.push_back(std::make_shared<ASTIdentifier>(name));
+
+        insert->columns = std::move(columns);
+        insert->children.push_back(insert->columns);
+        /// proton: ends
 
         return InterpreterInsertQuery(insert, getContext(), getContext()->getSettingsRef().insert_allow_materialized_columns).execute();
     }

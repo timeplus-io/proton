@@ -38,8 +38,6 @@ private:
     bool dedupBlock(const cluster::SchemaRecordPtr & record);
 
 protected:
-    StorageSnapshotPtr storage_snapshot;
-
     ContextPtr query_context;
 
     Chunk header_chunk;
