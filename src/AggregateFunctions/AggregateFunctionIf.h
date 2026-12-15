@@ -112,6 +112,14 @@ public:
             nested_func->add(place, columns, row_num, arena);
     }
 
+    /// proton: starts
+    void negate(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
+    {
+        if (assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[row_num])
+            nested_func->negate(place, columns, row_num, arena);
+    }
+    /// proton: ends
+
     void addBatch(
         size_t row_begin,
         size_t row_end,

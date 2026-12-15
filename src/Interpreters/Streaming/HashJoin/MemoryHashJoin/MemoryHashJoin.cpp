@@ -1395,7 +1395,8 @@ Block MemoryHashJoin::insertLeftBlockAndJoin(Block & left_block)
                 }
                 else
                 {
-                    columns.emplace_back(col_with_type_name.column->cloneEmpty());
+                    /// A const column keeps its value on insertManyDefaults
+                    columns.emplace_back(IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst()));
                     columns.back()->reserve(new_keys_rows);
                     columns.back()->insertManyDefaults(new_keys_rows);
                 }
@@ -1416,7 +1417,7 @@ Block MemoryHashJoin::insertLeftBlockAndJoin(Block & left_block)
                     auto is_key_column = std::ranges::any_of(key_names, [&](const auto & name) { return name == col_with_type_name.name; });
                     if (is_key_column)
                     {
-                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty());
+                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst());
                         key_col->reserve(retracted_rows);
                         key_col->insertManyDefaults(retracted_rows);
                         col_with_type_name.column = std::move(key_col);
@@ -1498,7 +1499,8 @@ Block MemoryHashJoin::insertRightBlockAndJoin(Block & right_block)
                 }
                 else
                 {
-                    columns.emplace_back(col_with_type_name.column->cloneEmpty());
+                    /// A const column keeps its value on insertManyDefaults
+                    columns.emplace_back(IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst()));
                     columns.back()->reserve(new_keys_rows);
                     columns.back()->insertManyDefaults(new_keys_rows);
                 }
@@ -1519,7 +1521,7 @@ Block MemoryHashJoin::insertRightBlockAndJoin(Block & right_block)
                     auto is_key_column = std::ranges::any_of(key_names, [&](const auto & name) { return name == col_with_type_name.name; });
                     if (is_key_column)
                     {
-                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty());
+                        auto key_col = IColumn::mutate(col_with_type_name.column->cloneEmpty()->convertToFullColumnIfConst());
                         key_col->reserve(retracted_rows);
                         key_col->insertManyDefaults(retracted_rows);
                         col_with_type_name.column = std::move(key_col);
@@ -1923,15 +1925,21 @@ void MemoryHashJoin::transformToOutputBlock(Block & joined_block) const
         if (emitChangeLog())
         {
             /// output header:  "i, v, c2.i, c2.v, _tp_delta"
-            assert(left_delta_column_position_lrj && right_delta_column_position_lrj);
+            assert(left_delta_column_position_lrj || right_delta_column_position_lrj);
 
-            /// At first, remove right delta column (from back to front)
-            assert(*right_delta_column_position_lrj > *left_delta_column_position_lrj);
-            joined_block.erase(*right_delta_column_position_lrj);
+            /// At first, remove the right delta column if the left one is the one that stays
+            /// (from back to front). One-sided joins — only one side tracks changes — have a single
+            /// delta column, and that is the one the joined flag lives in.
+            if (left_delta_column_position_lrj && right_delta_column_position_lrj)
+            {
+                assert(*right_delta_column_position_lrj > *left_delta_column_position_lrj);
+                joined_block.erase(*right_delta_column_position_lrj);
+            }
 
-            /// Then move left delta column to back
-            auto left_delta_col = std::move(joined_block.getByPosition(*left_delta_column_position_lrj));
-            joined_block.erase(*left_delta_column_position_lrj);
+            /// Then move the delta column to back
+            auto delta_pos = left_delta_column_position_lrj ? *left_delta_column_position_lrj : *right_delta_column_position_lrj;
+            auto left_delta_col = std::move(joined_block.getByPosition(delta_pos));
+            joined_block.erase(delta_pos);
             joined_block.insert(std::move(left_delta_col));
         }
         else
@@ -1951,11 +1959,9 @@ void MemoryHashJoin::transformToOutputBlock(Block & joined_block) const
         /// joined block:   "c2.i, c2.v, c2._tp_delta, i, v, _tp_delta"
 
         /// Fix the delta column by swapping since the right block has the retract value but got renamed
-        if (emitChangeLog())
+        if (emitChangeLog() && left_delta_column_position_rlj && right_delta_column_position_rlj)
         {
             /// output header:  "i, v, c2.i, c2.v, _tp_delta"
-            assert(left_delta_column_position_rlj && right_delta_column_position_rlj);
-
             /// At first, move right delta column to left delta column
             auto & right_retract_delta_col = joined_block.getByPosition(*right_delta_column_position_rlj);
             auto & left_delta_col = joined_block.getByPosition(*left_delta_column_position_rlj);
@@ -1966,7 +1972,9 @@ void MemoryHashJoin::transformToOutputBlock(Block & joined_block) const
         else
         {
             /// output header:  "c2.i, c2.v, i, v"
-            /// Remove left or right delta columns, skip this operation since next reordering will ignore it
+            /// Remove left or right delta columns, skip this operation since next reordering will ignore it.
+            /// A one-sided join lands here with the delta it has, under the name the output header
+            /// gives the joined flag, so the reordering picks it up as it is.
         }
 
         joined_block.reorderColumnsInplace(output_header);
