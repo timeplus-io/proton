@@ -149,6 +149,13 @@ public:
                 UInt32 res_count;
                 readVarUInt(res_count, buf);
 
+                /// A Null key written before NULL vals were skipped would keep swallowing every other val.
+                if constexpr (std::is_same_v<ValType, Field>)
+                {
+                    if (val.isNull())
+                        continue;
+                }
+
                 [[maybe_unused]] auto inserted = values.insert(val, std::move(res), res_count);
                 assert(inserted);
             }
@@ -198,6 +205,10 @@ public:
         else
         {
             /// Generic
+            /// A NULL val is never the extremum, and Null has no strict order against the other keys.
+            if (column_val.isNullAt(row_num))
+                return false;
+
             if constexpr (isFixedType<ResType>())
             {
                 auto res = assert_cast<const ColumnVectorOrDecimal<ResType> &>(column_res).getData()[row_num];
@@ -258,6 +269,10 @@ public:
         else
         {
             /// Generic
+            /// A NULL val is never the extremum, and Null has no strict order against the other keys.
+            if (column_val.isNullAt(row_num))
+                return false;
+
             if constexpr (isFixedType<ResType>())
             {
                 auto res = assert_cast<const ColumnVectorOrDecimal<ResType> &>(column_res).getData()[row_num];

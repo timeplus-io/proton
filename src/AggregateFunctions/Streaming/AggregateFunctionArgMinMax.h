@@ -106,7 +106,7 @@ public:
         const Array & /*params*/,
         const AggregateFunctionProperties & /*properties*/) const override
     {
-        chassert(arguments.size() == 2);
+        chassert(arguments.size() >= 2);
 
         /// Nullability of the first argument (arg) does not affect the nullability of the result.
         if (arguments[0]->isNullable())

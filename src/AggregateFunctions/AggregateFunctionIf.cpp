@@ -1,6 +1,9 @@
 #include <AggregateFunctions/AggregateFunctionCombinatorFactory.h>
 #include <AggregateFunctions/AggregateFunctionIf.h>
 #include "AggregateFunctionNull.h"
+/// proton: starts
+#include <AggregateFunctions/Streaming/AggregateFunctionIfNull.h>
+/// proton: ends
 
 #include <absl/container/inlined_vector.h>
 
@@ -462,6 +465,16 @@ AggregateFunctionPtr AggregateFunctionIf::getOwnNullAdapter(
         && std::any_of(arguments.begin(), arguments.end() - 1, [](const auto & element) { return element->isNullable(); });
 
     bool need_to_serialize_flag = return_type_is_nullable || properties.returns_default_when_only_null;
+
+    /// proton: starts. changelog rewrites `<aggr>_if` to `<aggr>_retract_if`; those need a counter based null adapter
+    if (nested_func->getName().ends_with("_retract"))
+    {
+        if (return_type_is_nullable)
+            return std::make_shared<Streaming::AggregateFunctionIfNull<true, true>>(nested_function, arguments, params);
+        else
+            return std::make_shared<Streaming::AggregateFunctionIfNull<false, true>>(nested_function, arguments, params);
+    }
+    /// proton: ends
 
     if (arguments.size() <= 2 && arguments.front()->isNullable())
     {
