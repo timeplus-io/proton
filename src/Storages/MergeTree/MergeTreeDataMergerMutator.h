@@ -92,7 +92,10 @@ public:
         const MergeTreeData::DataPartsVector & data_parts,
         const AllowedMergingPredicate & can_merge_callback,
         const MergeTreeTransactionPtr & txn,
-        String * out_disable_reason = nullptr) const;
+        String * out_disable_reason = nullptr,
+        /// proton: starts
+        const StoragePolicyPtr & storage_policy_snapshot = {}) const;
+        /// proton: ends
 
     /// The third step of selecting parts to merge: takes ranges that we can merge, and selects parts that we want to merge
     SelectPartsDecision selectPartsToMergeFromRanges(
@@ -131,6 +134,20 @@ public:
         const MergeTreeTransactionPtr & txn,
         String * out_disable_reason = nullptr,
         const PartitionIdsHint * partitions_hint = nullptr);
+
+    /// proton: starts
+    /// Names of MOVE TTL parts that should stay on their current disk because they can
+    /// still be merged (adjacent same-destination pair within max_total_size_to_merge)
+    /// before reaching a volume where merges are avoided.
+    NameSet getPartsToDeferBeforeTTLMove(
+        const AllowedMergingPredicate & can_merge,
+        size_t max_total_size_to_merge,
+        const StorageMetadataPtr & metadata_snapshot,
+        const StoragePolicyPtr & storage_policy_snapshot,
+        time_t current_time,
+        MergeTreeData::DataPartsVector * active_parts_snapshot,
+        const MergeTreeTransactionPtr & txn = {}) const;
+    /// proton: ends
 
     /** Select all the parts in the specified partition for merge, if possible.
       * final - choose to merge even a single part - that is, allow to merge one part "with itself",
@@ -198,6 +215,12 @@ private:
     /** Select all parts belonging to the same partition.
       */
     MergeTreeData::DataPartsVector selectAllPartsFromPartition(const String & partition_id);
+
+    /// proton: starts
+    /// The returned selector owns the MOVE TTL descriptions used by its getter.
+    TTLMoveMergeSelector
+    makeTTLMoveMergeSelector(TTLDescriptions move_ttls, time_t current_time, const StoragePolicyPtr & storage_policy) const;
+    /// proton: ends
 
     friend class MutateTask;
     friend class MergeTask;

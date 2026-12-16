@@ -4,7 +4,14 @@
 #include <Storages/MergeTree/MergeSelector.h>
 #include <Storages/TTLDescription.h>
 
+/// proton: starts
+#include <functional>
+/// proton: ends
 #include <map>
+/// proton: starts
+#include <optional>
+#include <string_view>
+/// proton: ends
 
 
 namespace DB
@@ -95,4 +102,75 @@ private:
     TTLDescriptions recompression_ttls;
 };
 
+/// proton: starts
+/** Selects consecutive parts whose MOVE TTL has expired and whose destination
+  * avoids merges. The caller supplies the destination lookup so the selector
+  * stays independent from storage-policy and data-part implementations.
+  *
+  * The selected range contains as many parts as possible within both the
+  * regular merge byte limit and max_parts_to_merge_at_once. For equal part
+  * counts, the smaller range is preferred.
+  */
+class TTLMoveMergeSelector : public IMergeSelector
+{
+public:
+    using Destination = std::pair<DataDestinationType, std::string_view>;
+    using DestinationGetter = std::function<std::optional<Destination>(const Part &)>;
+    struct SourceVolume
+    {
+        size_t index;
+        size_t max_merge_size;
+    };
+    using SourceVolumeGetter = std::function<SourceVolume(const Part &)>;
+
+    TTLMoveMergeSelector(
+        DestinationGetter get_destination_,
+        size_t max_parts_to_merge_at_once_,
+        SourceVolumeGetter get_source_volume_ = {},
+        time_t lone_part_grace_seconds_ = 0)
+        : get_destination(std::move(get_destination_))
+        , get_source_volume(std::move(get_source_volume_))
+        , max_parts_to_merge_at_once(max_parts_to_merge_at_once_)
+        , lone_part_grace_seconds(lone_part_grace_seconds_)
+    {
+    }
+
+    TTLMoveMergeSelector(TTLMoveMergeSelector && other) noexcept
+        : get_destination(std::move(other.get_destination))
+        , get_source_volume(std::move(other.get_source_volume))
+        , max_parts_to_merge_at_once(other.max_parts_to_merge_at_once)
+        , lone_part_grace_seconds(other.lone_part_grace_seconds)
+    {
+    }
+
+    PartsRange select(const PartsRanges & parts_ranges, size_t max_total_size_to_merge) override;
+
+    /// Parts covered by at least one capacity-valid range, plus uncovered parts
+    /// younger than the grace period that may still get a merge partner. A bounded
+    /// merge may therefore feed another merge, while permanently unmergeable parts can move.
+    PartsRange selectPartsToDefer(const PartsRanges & parts_ranges, size_t max_total_size_to_merge) const;
+
+    /// Whether an already-selected TTL merge can reserve its result on the
+    /// highest source volume and remain eligible for later bounded merges.
+    bool canMergeOnSource(const PartsRange & parts) const;
+
+    bool isPartEligible(const Part & part) const;
+
+private:
+    struct Selection
+    {
+        const PartsRange * parts = nullptr;
+        size_t begin = 0;
+        size_t end = 0;
+    };
+
+    Selection selectRange(const PartsRanges & parts_ranges, size_t max_total_size_to_merge) const;
+    bool rangeCanMerge(const PartsRange & parts, size_t begin, size_t end) const;
+
+    DestinationGetter get_destination;
+    SourceVolumeGetter get_source_volume;
+    size_t max_parts_to_merge_at_once;
+    time_t lone_part_grace_seconds = 0;
+};
+/// proton: ends
 }

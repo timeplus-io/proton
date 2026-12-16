@@ -23,6 +23,9 @@ struct FutureMergedMutatedPart
     MergeTreePartInfo part_info;
     MergeTreeData::DataPartsVector parts;
     MergeType merge_type = MergeType::Regular;
+    /// proton: starts
+    bool merge_before_ttl_move = false;
+    /// proton: ends
 
     const MergeTreePartition & getPartition() const { return parts.front()->partition; }
 

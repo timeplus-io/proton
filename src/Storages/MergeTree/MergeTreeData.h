@@ -27,13 +27,12 @@
 #include <Storages/MergeTree/MergeTreeWriteAheadLog.h>
 #include <Storages/MergeTree/PinnedPartUUIDs.h>
 #include <Storages/MergeTree/TemporaryParts.h>
-#include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/IndicesDescription.h>
 #include <Storages/DataDestinationType.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Storages/PartitionCommands.h>
 #include <Interpreters/PartLog.h>
-
 
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
@@ -56,7 +55,6 @@ class MergeTreePartsMover;
 class MergeTreeDataMergerMutator;
 class MutationCommands;
 class Context;
-using PartitionIdToMaxBlock = std::unordered_map<String, Int64>;
 struct JobAndPool;
 class MergeTreeTransaction;
 class MergeTreeTransaction;
@@ -79,12 +77,12 @@ class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 using ManyExpressionActions = std::vector<ExpressionActionsPtr>;
 class MergeTreeDeduplicationLog;
+using PartitionIdToMaxBlock = std::unordered_map<String, Int64>;
 
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
-
 
 /// Data structure for *MergeTree engines.
 /// Merge tree is used for incremental sorting of data.
@@ -278,9 +276,9 @@ public:
 
         MergeTreeData & data;
         MergeTreeTransaction * txn;
+
         MutableDataParts precommitted_parts;
         MutableDataParts locked_parts;
-
     };
 
     using TransactionUniquePtr = std::unique_ptr<Transaction>;
@@ -888,14 +886,22 @@ public:
     AlterConversionsPtr getAlterConversionsForPart(MergeTreeDataPartPtr part) const;
 
     /// Returns destination disk or volume for the TTL rule according to current storage policy.
-    SpacePtr getDestinationForMoveTTL(const TTLDescription & move_ttl) const;
+    /// proton: starts
+    SpacePtr getDestinationForMoveTTL(const TTLDescription & move_ttl, const StoragePolicyPtr & policy_snapshot = {}) const;
+
+    /// Whether the TTL destination belongs to a volume where merges are avoided.
+    bool isTTLMoveDestinationWithMergesDisabled(const TTLDescription & move_ttl, const StoragePolicyPtr & policy_snapshot = {}) const;
+    /// proton: ends
 
     /// Whether INSERT of a data part which is already expired should move it immediately to a volume/disk declared in move rule.
     bool shouldPerformTTLMoveOnInsert(const SpacePtr & move_destination) const;
 
     /// Checks if given part already belongs destination disk or volume for the
     /// TTL rule.
-    bool isPartInTTLDestination(const TTLDescription & ttl, const IMergeTreeDataPart & part) const;
+    /// proton: starts
+    bool isPartInTTLDestination(
+        const TTLDescription & ttl, const IMergeTreeDataPart & part, const StoragePolicyPtr & policy_snapshot = {}) const;
+    /// proton: ends
 
     /// Get count of total merges with TTL in MergeList (system.merges) for all
     /// tables (not only current table).
@@ -989,6 +995,28 @@ public:
 
     /// Schedules background job to like merge/mutate/fetch an executor
     virtual bool scheduleDataProcessingJob(BackgroundJobsAssignee & assignee) = 0;
+
+    /// proton: starts
+    struct TTLMoveMergePartsToDefer
+    {
+        NameSet parts;
+        std::optional<MergeTreeDataPartsVector> active_parts_snapshot;
+        StorageMetadataPtr metadata_snapshot;
+        StoragePolicyPtr storage_policy_snapshot;
+        time_t current_time = 0;
+    };
+
+    /// MOVE TTL parts to keep on their current disk until they are compacted.
+    virtual TTLMoveMergePartsToDefer getPartsToDeferBeforeTTLMove() const
+    {
+        TTLMoveMergePartsToDefer result;
+        result.metadata_snapshot = getInMemoryMetadataPtr();
+        result.storage_policy_snapshot = getStoragePolicy();
+        result.current_time = time(nullptr);
+        return result;
+    }
+    /// proton: ends
+
     /// Schedules job to move parts between disks/volumes and so on.
     bool scheduleDataMovingJob(BackgroundJobsAssignee & assignee);
     bool areBackgroundMovesNeeded() const;
@@ -1440,7 +1468,9 @@ private:
     bool moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy);
 
     /// Select parts for move and disks for them. Used in background moving processes.
-    CurrentlyMovingPartsTaggerPtr selectPartsForMove();
+    /// proton: starts
+    CurrentlyMovingPartsTaggerPtr selectPartsForMove(const TTLMoveMergePartsToDefer & ttl_move_merge_parts);
+    /// proton: ends
 
     /// Check selected parts for movements. Used by ALTER ... MOVE queries.
     CurrentlyMovingPartsTaggerPtr checkPartsForMove(const DataPartsVector & parts, SpacePtr space);
@@ -1532,7 +1562,6 @@ struct CurrentlySubmergingEmergingTagger
 
     ~CurrentlySubmergingEmergingTagger();
 };
-
 
 /// TODO: move it somewhere
 [[ maybe_unused ]] static bool needSyncPart(size_t input_rows, size_t input_bytes, const MergeTreeSettings & settings)

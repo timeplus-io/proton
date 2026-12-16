@@ -1,9 +1,9 @@
 #include <Parsers/ParserSystemQuery.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSystemQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 
 /// proton: starts
@@ -23,6 +23,8 @@ const std::unordered_set<std::string_view> ENABLED_COMMANDS{
     "START_MERGES",
     "STOP_TTL_MERGES",
     "START_TTL_MERGES",
+    "STOP_MOVES",
+    "START_MOVES",
     "FLUSH_LOGS",
     "DROP_MMAP_CACHE",
     "DROP_COMPILED_EXPRESSION_CACHE",

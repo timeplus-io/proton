@@ -89,19 +89,32 @@ private:
 bool MergeTreePartsMover::selectPartsForMove(
     MergeTreeMovingParts & parts_to_move,
     const AllowedMovingPredicate & can_move,
-    const std::lock_guard<std::mutex> & /* moving_parts_lock */)
+    const std::lock_guard<std::mutex> & /* moving_parts_lock */,
+    /// proton: starts
+    const NameSet & parts_to_defer_for_ttl_merge,
+    const std::optional<MergeTreeDataPartsVector> & active_parts_snapshot,
+    const StorageMetadataPtr & metadata_snapshot,
+    const StoragePolicyPtr & storage_policy_snapshot,
+    time_t current_time)
+    /// proton: ends
 {
     unsigned parts_to_move_by_policy_rules = 0;
     unsigned parts_to_move_by_ttl_rules = 0;
+    /// proton: starts
+    unsigned parts_deferred_for_ttl_merge = 0;
+    /// proton: ends
     double parts_to_move_total_size_bytes = 0.0;
 
-    MergeTreeData::DataPartsVector data_parts = data->getDataPartsVectorForInternalUsage();
+    /// proton: starts
+    MergeTreeData::DataPartsVector data_parts = active_parts_snapshot ? *active_parts_snapshot : data->getDataPartsVectorForInternalUsage();
+    const auto & policy = storage_policy_snapshot;
+    const auto move_ttls = metadata_snapshot->getMoveTTLs();
+    /// proton: ends
 
     if (data_parts.empty())
         return false;
 
     std::unordered_map<DiskPtr, LargestPartsWithRequiredSize> need_to_move;
-    const auto policy = data->getStoragePolicy();
     const auto & volumes = policy->getVolumes();
 
     if (!volumes.empty())
@@ -120,11 +133,9 @@ bool MergeTreePartsMover::selectPartsForMove(
         }
     }
 
-    time_t time_of_move = time(nullptr);
-
-    auto metadata_snapshot = data->getInMemoryMetadataPtr();
-
-    if (need_to_move.empty() && !metadata_snapshot->hasAnyMoveTTL())
+    /// proton: starts
+    if (need_to_move.empty() && move_ttls.empty())
+    /// proton: ends
         return false;
 
     for (const auto & part : data_parts)
@@ -134,7 +145,9 @@ bool MergeTreePartsMover::selectPartsForMove(
         if (!can_move(part, &reason))
             continue;
 
-        auto ttl_entry = selectTTLDescriptionForTTLInfos(metadata_snapshot->getMoveTTLs(), part->ttl_infos.moves_ttl, time_of_move, true);
+        /// proton: starts
+        auto ttl_entry = selectTTLDescriptionForTTLInfos(move_ttls, part->ttl_infos.moves_ttl, current_time, true);
+        /// proton: ends
 
         auto to_insert = need_to_move.end();
         auto part_disk_name = part->getDataPartStorage().getDiskName();
@@ -151,9 +164,16 @@ bool MergeTreePartsMover::selectPartsForMove(
         ReservationPtr reservation;
         if (ttl_entry)
         {
-            auto destination = data->getDestinationForMoveTTL(*ttl_entry);
-            if (destination && !data->isPartInTTLDestination(*ttl_entry, *part))
-                reservation = data->tryReserveSpace(part->getBytesOnDisk(), data->getDestinationForMoveTTL(*ttl_entry));
+            /// proton: starts
+            auto destination = data->getDestinationForMoveTTL(*ttl_entry, policy);
+            if (destination && !data->isPartInTTLDestination(*ttl_entry, *part, policy))
+            {
+                if (parts_to_defer_for_ttl_merge.contains(part->name))
+                    ++parts_deferred_for_ttl_merge;
+                else
+                    reservation = data->tryReserveSpace(part->getBytesOnDisk(), destination);
+            }
+            /// proton: ends
         }
 
         if (reservation) /// Found reservation by TTL rule.
@@ -170,6 +190,10 @@ bool MergeTreePartsMover::selectPartsForMove(
         }
         else
         {
+            /// proton: starts
+            /// Deferred parts stay eligible for disk-pressure moves: merging needs free
+            /// space, so defer must never win over evacuating an overflowing disk.
+            /// proton: ends
             if (to_insert != need_to_move.end())
                 to_insert->second.add(part);
         }
@@ -196,11 +220,23 @@ bool MergeTreePartsMover::selectPartsForMove(
 
     if (!parts_to_move.empty())
     {
-        LOG_DEBUG(log, "Selected {} parts to move according to storage policy rules and {} parts according to TTL rules, {} total", parts_to_move_by_policy_rules, parts_to_move_by_ttl_rules, ReadableSize(parts_to_move_total_size_bytes));
+        /// proton: starts
+        LOG_DEBUG(
+            log,
+            "Selected {} parts to move according to storage policy rules and {} parts according to TTL rules, {} total; "
+            "deferred {} MOVE TTL parts for merge",
+            parts_to_move_by_policy_rules,
+            parts_to_move_by_ttl_rules,
+            ReadableSize(parts_to_move_total_size_bytes),
+            parts_deferred_for_ttl_merge);
         return true;
     }
-    else
-        return false;
+
+    if (parts_deferred_for_ttl_merge)
+        LOG_DEBUG(log, "Deferred {} MOVE TTL parts so they can be merged before moving", parts_deferred_for_ttl_merge);
+
+    return false;
+    /// proton: ends
 }
 
 MergeTreeMutableDataPartPtr MergeTreePartsMover::clonePart(const MergeTreeMoveEntry & moving_part, const ReadSettings & read_settings, const WriteSettings & write_settings) const

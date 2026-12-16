@@ -23,6 +23,9 @@
 #include <Common/escapeForFileName.h>
 #include <Parsers/queryToString.h>
 
+/// proton: starts
+#include <algorithm>
+/// proton: ends
 #include <ctime>
 #include <numeric>
 #include <fmt/ranges.h>
@@ -220,6 +223,42 @@ MergeTreeDataMergerMutator::PartitionIdsHint MergeTreeDataMergerMutator::getPart
     return res;
 }
 
+/// proton: starts
+NameSet MergeTreeDataMergerMutator::getPartsToDeferBeforeTTLMove(
+    const AllowedMergingPredicate & can_merge_callback,
+    size_t max_total_size_to_merge,
+    const StorageMetadataPtr & metadata_snapshot,
+    const StoragePolicyPtr & storage_policy_snapshot,
+    time_t current_time,
+    MergeTreeData::DataPartsVector * active_parts_snapshot,
+    const MergeTreeTransactionPtr & txn) const
+{
+    if (!metadata_snapshot->hasAnyMoveTTL())
+        return {};
+
+    MergeTreeData::DataPartsVector data_parts = getDataPartsToSelectMergeFrom(txn);
+    if (active_parts_snapshot)
+        *active_parts_snapshot = data_parts;
+
+    if (data_parts.empty())
+        return {};
+
+    auto info = getPossibleMergeRanges(data_parts, can_merge_callback, txn, nullptr, storage_policy_snapshot);
+    if (info.parts_selected_precondition == 0)
+        return {};
+
+    const auto & move_ttls = metadata_snapshot->getMoveTTLs();
+    auto move_selector = makeTTLMoveMergeSelector(move_ttls, current_time, storage_policy_snapshot);
+    auto deferred = move_selector.selectPartsToDefer(info.parts_ranges, max_total_size_to_merge);
+
+    NameSet part_names;
+    for (const auto & part : deferred)
+        part_names.insert(part.getDataPartPtr()->name);
+
+    return part_names;
+}
+/// proton: ends
+
 MergeTreeData::DataPartsVector MergeTreeDataMergerMutator::getDataPartsToSelectMergeFrom(
     const MergeTreeTransactionPtr & txn, const PartitionIdsHint * partitions_hint) const
 {
@@ -306,7 +345,10 @@ MergeTreeDataMergerMutator::MergeSelectingInfo MergeTreeDataMergerMutator::getPo
     const MergeTreeData::DataPartsVector & data_parts,
     const AllowedMergingPredicate & can_merge_callback,
     const MergeTreeTransactionPtr & txn,
-    String * out_disable_reason) const
+    String * out_disable_reason,
+    /// proton: starts
+    const StoragePolicyPtr & storage_policy_snapshot) const
+    /// proton: ends
 {
     MergeSelectingInfo res;
 
@@ -314,7 +356,9 @@ MergeTreeDataMergerMutator::MergeSelectingInfo MergeTreeDataMergerMutator::getPo
 
     IMergeSelector::PartsRanges & parts_ranges = res.parts_ranges;
 
-    StoragePolicyPtr storage_policy = data.getStoragePolicy();
+    /// proton: starts
+    StoragePolicyPtr storage_policy = storage_policy_snapshot ? storage_policy_snapshot : data.getStoragePolicy();
+    /// proton: ends
     /// Volumes with stopped merges are extremely rare situation.
     /// Check it once and don't check each part (this is bad for performance).
     bool has_volumes_with_disabled_merges = storage_policy->hasAnyVolumeWithDisabledMerges();
@@ -424,6 +468,9 @@ SelectPartsDecision MergeTreeDataMergerMutator::selectPartsToMergeFromRanges(
 {
     const auto data_settings = data.getSettings();
     IMergeSelector::PartsRange parts_to_merge;
+    /// proton: starts
+    std::optional<TTLMoveMergeSelector> move_selector;
+    /// proton: ends
 
     if (metadata_snapshot->hasAnyTTL() && merge_with_ttl_allowed && !ttl_merges_blocker.isCancelled())
     {
@@ -472,6 +519,28 @@ SelectPartsDecision MergeTreeDataMergerMutator::selectPartsToMergeFromRanges(
         }
     }
 
+    /// proton: starts. Compact expired MOVE TTL parts before they land on a merges-avoided volume.
+    if (auto storage_policy = data.getStoragePolicy();
+        metadata_snapshot->hasAnyMoveTTL() && storage_policy->hasAnyVolumeWithDisabledMerges())
+    {
+        move_selector.emplace(makeTTLMoveMergeSelector(metadata_snapshot->getMoveTTLs(), current_time, storage_policy));
+        if (parts_to_merge.empty())
+            parts_to_merge = move_selector->select(parts_ranges, max_total_size_to_merge);
+
+        auto parts_to_defer = move_selector->selectPartsToDefer(parts_ranges, max_total_size_to_merge);
+        if (!parts_to_merge.empty())
+        {
+            NameSet deferred_part_names;
+            for (const auto & part : parts_to_defer)
+                deferred_part_names.insert(part.getDataPartPtr()->name);
+
+            future_part->merge_before_ttl_move = move_selector->canMergeOnSource(parts_to_merge)
+                && std::ranges::any_of(parts_to_merge,
+                                       [&](const auto & part) { return deferred_part_names.contains(part.getDataPartPtr()->name); });
+        }
+    }
+    /// proton: ends
+
     if (parts_to_merge.empty())
     {
         SimpleMergeSelector::Settings merge_settings;
@@ -481,8 +550,23 @@ SelectPartsDecision MergeTreeDataMergerMutator::selectPartsToMergeFromRanges(
         if (aggressive)
             merge_settings.base = 1;
 
-        parts_to_merge = SimpleMergeSelector(merge_settings)
-                            .select(parts_ranges, max_total_size_to_merge);
+        /// proton: starts. Keep TTL-move candidates out of regular merges so their
+        /// compaction stays grouped by destination.
+        const auto * regular_parts_ranges = &parts_ranges;
+        std::optional<IMergeSelector::PartsRanges> filtered_parts_ranges;
+        if (move_selector)
+        {
+            filtered_parts_ranges.emplace(parts_ranges);
+            for (auto & range : *filtered_parts_ranges)
+                for (auto & part : range)
+                    if (move_selector->isPartEligible(part))
+                        part.shall_participate_in_merges = false;
+
+            regular_parts_ranges = &*filtered_parts_ranges;
+        }
+
+        parts_to_merge = SimpleMergeSelector(merge_settings).select(*regular_parts_ranges, max_total_size_to_merge);
+        /// proton: ends
 
         /// Do not allow to "merge" part with itself for regular merges, unless it is a TTL-merge where it is ok to remove some values with expired ttl
         if (parts_to_merge.size() == 1)
@@ -504,10 +588,57 @@ SelectPartsDecision MergeTreeDataMergerMutator::selectPartsToMergeFromRanges(
         parts.push_back(part);
     }
 
-    LOG_DEBUG(log, "Selected {} parts from {} to {}", parts.size(), parts.front()->name, parts.back()->name);
+    /// proton: starts
+    LOG_DEBUG(
+        log,
+        "Selected {} parts from {} to {} (merge_before_ttl_move={})",
+        parts.size(),
+        parts.front()->name,
+        parts.back()->name,
+        future_part->merge_before_ttl_move);
+    /// proton: ends
     future_part->assign(std::move(parts));
     return SelectPartsDecision::SELECTED;
 }
+
+/// proton: starts
+TTLMoveMergeSelector MergeTreeDataMergerMutator::makeTTLMoveMergeSelector(
+    TTLDescriptions move_ttls, time_t current_time, const StoragePolicyPtr & storage_policy) const
+{
+    std::vector<UInt64> source_volume_limits;
+    source_volume_limits.reserve(storage_policy->getVolumes().size());
+    for (const auto & volume : storage_policy->getVolumes())
+        source_volume_limits.push_back(static_cast<UInt64>(volume->getMaxUnreservedFreeSpace() / DISK_USAGE_COEFFICIENT_TO_SELECT));
+
+    auto get_destination = [this, storage_policy, owned_move_ttls = std::move(move_ttls), current_time](
+                               const IMergeSelector::Part & part) -> std::optional<TTLMoveMergeSelector::Destination> {
+        const auto * ttl = findTTLDescriptionForTTLInfos(owned_move_ttls, part.ttl_infos->moves_ttl, current_time, true);
+        if (!ttl)
+            return std::nullopt;
+
+        const auto & data_part = part.getDataPartPtr();
+        if (data.isPartInTTLDestination(*ttl, *data_part, storage_policy)
+            || !data.isTTLMoveDestinationWithMergesDisabled(*ttl, storage_policy))
+            return std::nullopt;
+
+        return TTLMoveMergeSelector::Destination{ttl->destination_type, std::string_view(ttl->destination_name)};
+    };
+
+    auto get_source_volume
+        = [storage_policy, snapshotted_source_volume_limits = std::move(source_volume_limits)](const IMergeSelector::Part & part) {
+              const auto source_volume_index
+                  = storage_policy->getVolumeIndexByDiskName(part.getDataPartPtr()->getDataPartStorage().getDiskName());
+              return TTLMoveMergeSelector::SourceVolume{source_volume_index, snapshotted_source_volume_limits[source_volume_index]};
+          };
+
+    const auto settings = data.getSettings();
+    return TTLMoveMergeSelector(
+        std::move(get_destination),
+        settings->max_parts_to_merge_at_once,
+        std::move(get_source_volume),
+        static_cast<time_t>(settings->ttl_move_grace_seconds));
+}
+/// proton: ends
 
 String MergeTreeDataMergerMutator::getBestPartitionToOptimizeEntire(
     const PartitionsInfo & partitions_info) const
