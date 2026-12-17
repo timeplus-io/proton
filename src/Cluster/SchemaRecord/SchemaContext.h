@@ -6,8 +6,12 @@
 #include <Cluster/SchemaRecord/SchemaProvider.h>
 #include <Cluster/SchemaRecord/SourceColumnsDescription.h>
 
+#include <unordered_map>
+
 namespace cluster
 {
+class SchemaNativeReader;
+
 /// When reading streaming records from streaming store, there are several scenarios
 /// 1) During query processing, users can select partial of the columns and when the query is planned before it run,
 ///    we pin the query to a specific schema version of each stream related. And also setup the columns requested.
@@ -62,6 +66,9 @@ struct SchemaContext
         avoid_fill_defaults_for_missing_columns = avoid_fill_defaults_for_missing_columns_;
     }
 
+    /// Multi-thread unsafe
+    const SchemaNativeReader & getOrCreateReader(uint16_t on_storage_schema_version) const;
+
     const SchemaProvider * schema_provider;
     std::string stream;
     StreamID stream_id = Nulls::NullStreamID;
@@ -77,6 +84,9 @@ struct SchemaContext
     mutable bool avoid_fill_defaults_for_missing_columns = false;
 
     constexpr static uint16_t NO_POSITION = std::numeric_limits<uint16_t>::max();
+
+    /// Cached readers for different on storage schema versions
+    mutable std::unordered_map<uint16_t, std::shared_ptr<SchemaNativeReader>> readers;
 };
 
 }
