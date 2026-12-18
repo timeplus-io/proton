@@ -160,6 +160,7 @@ void CheckpointCoordinator::checkpointed(VersionType /*version*/, UInt32 node_id
                 ckpt_ctx->qid,
                 iter->second->ack_nodes.size());
         }
+
         chassert(ckpt_ctx->request_ctx);
 
         if (iter->second->ack(node_id))
