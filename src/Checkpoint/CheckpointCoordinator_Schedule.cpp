@@ -78,7 +78,7 @@ void CheckpointCoordinator::triggerCheckpointAfter(uint64_t delay_seconds, const
     std::scoped_lock lock(mutex);
     auto iter = queries.find(qid);
     if (iter != queries.end())
-        iter->second->trigger_id = timer_service->add(delay_seconds * 1000, [=, this]() noexcept {
+        iter->second->trigger_id = timer_service->add(/*timeout_ms=*/delay_seconds * 1000, [=, this]() noexcept {
             setThreadName("CkptTrigger");
             triggerCheckpoint(qid);
         });
@@ -367,7 +367,7 @@ void CheckpointCoordinator::removeOldOrExpiredCheckpoints() noexcept
         if (auto now = MonotonicSeconds::now(); now - last_access_ttl_check_ts > static_cast<Int64>(config.last_access_ttl_sec))
         {
             last_access_ttl_check_ts = now;
-            LOG_INFO(logger, "Begging to remove expired checkpoints");
+            LOG_INFO(logger, "Start removing expired checkpoints");
 
             std::vector<const CheckpointStorage *> storages;
             {
@@ -506,6 +506,51 @@ void CheckpointCoordinator::resetCurrentCheckpointEpoch(const String & qid)
         iter->second->current_epoch.reset();
         iter->second->ack_nodes = iter->second->ack_nodes_readonly;
     }
+}
+
+void CheckpointCoordinator::resetCurrentCheckpointEpochIfMatch(const String & qid, const CheckpointEpoch & expected_epoch)
+{
+    /// Hold both locks so that the heavy-checkpoint guard and current_epoch are updated
+    /// atomically. Use explicit per-mutex guards because TSA does not model multi-mutex
+    /// std::scoped_lock ownership here.
+    std::scoped_lock query_lock(mutex);
+    std::scoped_lock heavy_checkpointing_lock(heavy_checkpointing_mutex);
+
+    auto iter = queries.find(qid);
+    if (iter == queries.end())
+    {
+        /// Query already deregistered - safe to unconditionally clear the guard since no
+        /// newer epoch for this qid can exist anymore.
+        if (heavy_checkpointing_in_progress.has_value() && *heavy_checkpointing_in_progress == qid)
+        {
+            heavy_checkpointing_in_progress.reset();
+            heavy_checkpointing_start_ts = 0;
+        }
+        return;
+    }
+
+    if (iter->second->current_epoch != expected_epoch)
+    {
+        /// A newer epoch is already in-progress - do NOT clear the heavy-checkpoint guard.
+        LOG_INFO(
+            logger,
+            "Skip resetting epoch for query={}: expected_epoch={} does not match current_epoch={}, "
+            "a newer epoch is already in-progress",
+            qid,
+            expected_epoch,
+            iter->second->current_epoch);
+        return;
+    }
+
+    /// Epoch matches - safe to clear both the guard and the epoch state.
+    if (heavy_checkpointing_in_progress.has_value() && *heavy_checkpointing_in_progress == qid)
+    {
+        heavy_checkpointing_in_progress.reset();
+        heavy_checkpointing_start_ts = 0;
+    }
+
+    iter->second->current_epoch.reset();
+    iter->second->ack_nodes = iter->second->ack_nodes_readonly;
 }
 
 }
