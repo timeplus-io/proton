@@ -367,7 +367,7 @@ void CheckpointCoordinator::removeOldOrExpiredCheckpoints() noexcept
         if (auto now = MonotonicSeconds::now(); now - last_access_ttl_check_ts > static_cast<Int64>(config.last_access_ttl_sec))
         {
             last_access_ttl_check_ts = now;
-            LOG_INFO(logger, "Begging to remove expired checkpoints");
+            LOG_INFO(logger, "Start removing expired checkpoints");
 
             std::vector<const CheckpointStorage *> storages;
             {
@@ -510,10 +510,11 @@ void CheckpointCoordinator::resetCurrentCheckpointEpoch(const String & qid)
 
 void CheckpointCoordinator::resetCurrentCheckpointEpochIfMatch(const String & qid, const CheckpointEpoch & expected_epoch)
 {
-    /// Hold both locks together so that the heavy-checkpoint guard and current_epoch are
-    /// updated atomically. A stale checkpoint completion must not clear the guard for a newer epoch.
-    std::lock_guard mutex_lock(mutex);
-    std::lock_guard heavy_checkpointing_lock(heavy_checkpointing_mutex);
+    /// Hold both locks so that the heavy-checkpoint guard and current_epoch are updated
+    /// atomically. Use explicit per-mutex guards because TSA does not model multi-mutex
+    /// std::scoped_lock ownership here.
+    std::scoped_lock query_lock(mutex);
+    std::scoped_lock heavy_checkpointing_lock(heavy_checkpointing_mutex);
 
     auto iter = queries.find(qid);
     if (iter == queries.end())
@@ -551,4 +552,5 @@ void CheckpointCoordinator::resetCurrentCheckpointEpochIfMatch(const String & qi
     iter->second->current_epoch.reset();
     iter->second->ack_nodes = iter->second->ack_nodes_readonly;
 }
+
 }

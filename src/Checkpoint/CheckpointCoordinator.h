@@ -5,7 +5,6 @@
 #include <Checkpoint/CheckpointSettings.h>
 #include <Checkpoint/CheckpointStorage.h>
 #include <Checkpoint/CheckpointableQuery.h>
-
 #include <Cluster/Common/TimeWheel/TimerService.h>
 
 #include <absl/container/flat_hash_map.h>
@@ -166,8 +165,8 @@ private:
 
     std::mutex heavy_checkpointing_mutex;
     /// The values is qid of heavy checkpointing query
-    std::optional<String> heavy_checkpointing_in_progress;
-    Int64 heavy_checkpointing_start_ts = 0; /// (seconds)
+    std::optional<String> heavy_checkpointing_in_progress TSA_GUARDED_BY(heavy_checkpointing_mutex);
+    Int64 heavy_checkpointing_start_ts TSA_GUARDED_BY(heavy_checkpointing_mutex) = 0; /// (seconds)
 
     Int64 last_access_ttl_check_ts = 0; /// (seconds)
 
