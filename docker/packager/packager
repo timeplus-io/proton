@@ -257,6 +257,7 @@ def parse_env_variables(build_type, compiler, sanitizer, package_type, image_typ
         cmake_flags.append('-DUSE_MONGODB=ON')
         cmake_flags.append('-DENABLE_ULID=ON')
         cmake_flags.append('-DENABLE_NATS=ON')
+        cmake_flags.append('-DENABLE_USEARCH=ON')
 
 
     # krb5: Disabled in environments other than Linux and native Darwin.
@@ -286,10 +287,82 @@ def parse_env_variables(build_type, compiler, sanitizer, package_type, image_typ
     else:
         cmake_flags.append('-DENABLE_TESTS=ON')
 
+    # proton: starts.
+    # Mini/edge build profile (Proton-only; no upstream equivalent).
+    # Cumulatively disables, in addition to whatever
+    # the proton_build block enables earlier (cmake honors the last -D value):
+    #   - embedded runtimes: V8, Python UDF, LLVM JIT
+    #   - opt-out function families: extended aggregates, geo, vector-distance
+    #     (and USearch with it — the vector index is unusable without them)
+    #   - columnar I/O: Parquet/Arrow/ORC, Thrift
+    #   - external-system tables: Postgres, MongoDB, MySQL, Pulsar, NATS
+    #   - cloud blob storage: AWS SDK (S3 + MSK IAM), Azure
+    #   - RPC: gRPC server (protobuf intentionally stays ON — used directly by
+    #     the Protobuf row format, schema registry, and CPython binding)
+    # See MINI_BUILD.md for the full matrix and rationale.
+    # Typically paired with --build-type minsizerel for -Os.
+    if mini_build:
+        cmake_flags.append('-DMINI_BUILD=ON')
+        cmake_flags.append('-DENABLE_V8=OFF')
+        cmake_flags.append('-DENABLE_PYTHON_UDF=OFF')
+        cmake_flags.append('-DENABLE_PROTON_PYTHON=OFF')
+        cmake_flags.append('-DENABLE_EMBEDDED_COMPILER=OFF')
+        cmake_flags.append('-DENABLE_AGGREGATES_EXTENDED=OFF')
+        cmake_flags.append('-DENABLE_GEO_FUNCS=OFF')
+        cmake_flags.append('-DENABLE_VECTOR_DISTANCE_FUNCS=OFF')
+        # USearch must follow ENABLE_VECTOR_DISTANCE_FUNCS, not the proton_build
+        # base that turns it on above. ENABLE_VECTOR_DISTANCE_FUNCS=OFF filters
+        # vectorDistanceFunctions.cpp and arrayDistance.cpp out of the build,
+        # and those are what register `l2_distance` / `cosine_distance`. The
+        # vector-similarity index needs those names both in DDL and at query
+        # time (MergeTreeIndexVectorSimilarity.cpp:65-68) — an ANN query is
+        # `ORDER BY l2_distance(vec, [...]) LIMIT k`. Leaving USearch on here
+        # therefore shipped an index that can be created but never queried,
+        # plus FP16/SimSIMD/usearch contribs with no reachable consumer.
+        # If mini should gain vector search, both flags have to flip together.
+        cmake_flags.append('-DENABLE_USEARCH=OFF')
+        # Columnar file I/O — drops Parquet/Arrow/ORC formats and the Iceberg
+        # external-stream backend. Thrift goes with Parquet (its consumer).
+        cmake_flags.append('-DENABLE_PARQUET=OFF')
+        cmake_flags.append('-DENABLE_THRIFT=OFF')
+        # External-system table integrations — drops Postgres, MongoDB,
+        # MySQL, and Pulsar engines along with their contribs.
+        cmake_flags.append('-DENABLE_LIBPQXX=OFF')
+        cmake_flags.append('-DUSE_MONGODB=OFF')
+        cmake_flags.append('-DENABLE_MYSQL=OFF')
+        cmake_flags.append('-DENABLE_PULSAR=OFF')
+        # NATS JetStream external stream — the non-mini path forces
+        # ENABLE_NATS=ON, but the mini profile already drops every other
+        # external-stream backend (Pulsar, Iceberg via PARQUET=OFF, OTEL
+        # via GRPC=OFF). Leaving NATS on was an oversight that left the
+        # mini image carrying nats-io contrib for no usable consumer.
+        cmake_flags.append('-DENABLE_NATS=OFF')
+        # Cloud blob storage SDKs — drops the AWS SDK (S3 storage, S3 table
+        # function, S3 disk, MSK IAM auth) and Azure blob storage.
+        cmake_flags.append('-DENABLE_AWS_S3=OFF')
+        cmake_flags.append('-DENABLE_AWS_MSK_IAM=OFF')
+        cmake_flags.append('-DENABLE_AZURE_BLOB_STORAGE=OFF')
+        # gRPC server endpoint. Protobuf stays ON: it is used directly by
+        # the Protobuf row format, schema registry, and CPython binding.
+        cmake_flags.append('-DENABLE_GRPC=OFF')
+        # Kerberos auth and most Kafka SASL mechanisms — drops krb5,
+        # cyrus-sasl, and libgsasl. Both flags must turn off together:
+        # cyrus-sasl-cmake unconditionally links `ch_contrib::krb5`, so
+        # leaving it on with KRB5=OFF errors the configure step.
+        cmake_flags.append('-DENABLE_KRB5=OFF')
+        cmake_flags.append('-DENABLE_CYRUS_SASL=OFF')
+        logging.info(
+            "Mini-build profile: V8, Python UDF, LLVM JIT, extended aggregates, "
+            "geo functions, vector-distance functions, Parquet/Arrow/ORC, Thrift, "
+            "Postgres/MongoDB/MySQL/Pulsar/NATS external tables, AWS SDK, "
+            "Azure blob storage, gRPC, and Kerberos + Kafka SCRAM/OAUTHBEARER disabled"
+        )
+    # proton: ends.
+
     # Use this option to control the proton_local whether need to build
     # issue https://github.com/timeplus-io/proton-enterprise/issues/4781
     # we intend to disable the proton-local, because this is far from the streaming usage
-    cmake_flags.append('-DENABLE_PROTON_LOCAL=OFF')    
+    cmake_flags.append('-DENABLE_PROTON_LOCAL=OFF')
     logging.info("Disable proton-local for timeplus")
     # proton: ends.
 
@@ -302,7 +375,7 @@ if __name__ == "__main__":
     # proton: starts.
     parser = argparse.ArgumentParser(description="Proton building script using prebuilt Docker image")
     parser.add_argument("--proton-repo-path", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir))
-    parser.add_argument("--build-type", choices=("debug", "release", "relwithdebinfo", ""), default="")
+    parser.add_argument("--build-type", choices=("debug", "release", "relwithdebinfo", "minsizerel", ""), default="")
     parser.add_argument("--proton-build", action="store_true")
     parser.add_argument('--enable-proton-local', action='store_true', default=False)
     parser.add_argument("--disable-python-udf", action="store_true")

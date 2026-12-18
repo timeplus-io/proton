@@ -33,6 +33,8 @@ option (ENABLE_PROTON_COMPRESSOR "Data compressor and decompressor" ${ENABLE_pro
 # proton: starts.
 option (ENABLE_PROTON_NLOG "A tool to benchmark nlog performance" ${ENABLE_PROTON_ALL})
 option (ENABLE_PROTON_META "A tool to examine meta data" ${ENABLE_PROTON_ALL})
+# ENABLE_PROTON_STREAM is defined in the top-level CMakeLists.txt — it gates contrib/minizip-ng
+# and src/Tool, which are configured before this directory. Reusing the cache entry here.
 
 option (ENABLE_PROTON_PYTHON "Python interpreter" ${ENABLE_PROTON_ALL})
 if (NOT ENABLE_PYTHON_UDF)
@@ -104,6 +106,12 @@ if (ENABLE_PROTON_META)
     message(STATUS "proton meta mode: ON")
 else()
     message(STATUS "proton meta mode: OFF")
+endif()
+
+if (ENABLE_PROTON_STREAM)
+    message(STATUS "proton stream mode: ON")
+else()
+    message(STATUS "proton stream mode: OFF")
 endif()
 
 if (ENABLE_PROTON_PYTHON)

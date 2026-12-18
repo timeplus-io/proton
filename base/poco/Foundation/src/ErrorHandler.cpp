@@ -89,6 +89,18 @@ void ErrorHandler::handle()
 	}
 }
 
+void ErrorHandler::logMessage(Message::Priority priority, const std::string & msg)
+{
+	FastMutex::ScopedLock lock(_mutex);
+	try
+	{
+		_pHandler->logMessageImpl(priority, msg);
+	}
+	catch (...)
+	{
+	}
+}
+
 
 ErrorHandler* ErrorHandler::set(ErrorHandler* pHandler)
 {

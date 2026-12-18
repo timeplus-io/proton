@@ -71,6 +71,11 @@ add_contrib (double-conversion-cmake double-conversion)
 add_contrib (croaring-cmake croaring)
 add_contrib (zstd-cmake zstd)
 add_contrib (zlib-ng-cmake zlib-ng)
+# proton: starts. minizip is only consumed by the stream tool
+if (ENABLE_PROTON_STREAM)
+    add_contrib (minizip-ng-cmake minizip-ng)
+endif ()
+# proton: ends
 add_contrib (bzip2-cmake bzip2)
 add_contrib (snappy-cmake snappy)
 add_contrib (rocksdb-cmake rocksdb)
@@ -203,6 +208,18 @@ endif()
 # proton: ends
 
 add_contrib (ulid-c-cmake ulid-c)
+
+# proton: starts
+# Vector similarity index (HNSW) deps. Ported from ClickHouse.
+option(ENABLE_USEARCH "Enable USearch-based vector similarity index" ${ENABLE_LIBRARIES})
+if (ENABLE_USEARCH)
+    add_contrib (FP16-cmake FP16)
+    add_contrib (SimSIMD-cmake SimSIMD)
+    add_contrib (usearch-cmake usearch) # requires: FP16, SimSIMD
+else()
+    message(STATUS "Not using USearch")
+endif()
+# proton: ends
 
 # Put all targets defined here and in subdirectories under "contrib/<immediate-subdir>" folders in GUI-based IDEs.
 # Some of third-party projects may override CMAKE_FOLDER or FOLDER property of their targets, so they would not appear
