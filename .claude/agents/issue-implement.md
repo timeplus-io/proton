@@ -45,6 +45,7 @@ For test writing conventions read the relevant guide from the worktree:
 - unit: `{worktree_path}/.claude/skills/build-and-verify/references/unit-testing.md`
 - SQL: `{worktree_path}/.claude/skills/build-and-verify/references/sql-testing.md`
 - smoke: `{worktree_path}/.claude/skills/build-and-verify/references/smoke-testing.md`
+- integration: `{worktree_path}/.claude/skills/build-and-verify/references/integration-testing.md` and the relevant `{worktree_path}/tests/integration/<suite>/README.md`; add/extend the targeted suite's pytest case.
 
 ## Workflow
 

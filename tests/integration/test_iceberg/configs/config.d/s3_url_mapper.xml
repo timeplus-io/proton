@@ -1,7 +1,8 @@
 <proton>
   <!-- Remap s3:// URIs to the in-cluster MinIO HTTP endpoint so that
        the AWS SDK endpoint-override path correctly routes to MinIO
-       instead of AWS S3. -->
+       instead of AWS S3. Required because Iceberg metadata/manifests store
+       s3://bucket/... paths; storage_endpoint alone does not rewrite them. -->
   <url_scheme_mappers>
     <s3>
       <to>http://minio1:9001/{bucket}</to>

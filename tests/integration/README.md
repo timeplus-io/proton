@@ -134,6 +134,9 @@ The helper container used by the `runner` script is in `docker/test/integration/
 To add new test named `foo`, create a directory `test_foo` with an empty `__init__.py` and a file
 named `test.py` containing tests in it. All functions with names starting with `test` will become test cases.
 
+Some suites provide their own `README.md` with a suite-specific local environment (for example, Docker Compose for dependency services plus a locally compiled Proton binary from `build/` and host-side `pytest`).
+Check `tests/integration/<suite>/README.md` before running or adding tests in that suite, and document any new suite-specific environment/run commands there.
+
 `helpers` directory contains utilities for:
 * Launching a ClickHouse cluster with or without ZooKeeper in docker containers.
 * Sending queries to launched instances.

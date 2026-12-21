@@ -2,10 +2,11 @@ version: '2.3'
 
 services:
   iceberg_rest:
-    image: tabulario/iceberg-rest:0.9.0
+    image: apache/iceberg-rest-fixture:1.10.1
     expose:
       - ${ICEBERG_REST_PORT:-8181}
     environment:
+      CATALOG_REST_PORT: ${ICEBERG_REST_PORT:-8181}
       CATALOG_WAREHOUSE: s3://root/iceberg
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://minio1:${MINIO_PORT:-9001}

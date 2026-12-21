@@ -45,6 +45,7 @@ Treat these as blocking unless explicitly justified as safe:
 - issue intent is not fully addressed by the diff
 - a feasible regression test was not added or updated
 - regression-test verification is missing or failed
+- for integration-test evidence, require that the relevant `tests/integration/<suite>/` tests ran against a Proton image/binary containing the diff
 - verification evidence is too weak for the claimed fix scope
 - correctness, compatibility, or streaming-semantics risk remains unmitigated
 

@@ -34,6 +34,7 @@ Subagent `## Recommended Next State` values must come from this set.
 
 - Base branch: `develop`
 - Stripped binaries: `build/programs/stripped/bin/proton`, `build/src/stripped/bin/unit_tests_dbms`
+- Integration tests: `tests/integration/<suite>/` (follow the suite `README.md`; commonly Docker Compose + pytest)
 - Temp files: `./tmp/` under the working tree, never `/tmp`
 - Proton fences only in ClickHouse-inherited code; never in `src/Storages/Stream/` or `namespace DB::Streaming`
 - Do not rebase, amend, force-push, or commit to `develop`
@@ -80,7 +81,7 @@ All subagent handoffs must include these exact fields.
 - `requested_change` — smallest bounded change the subagent should make or validate
 - `non_goals` — explicit things to avoid expanding into
 - `main_risks` — ordered list of correctness, semantics, compatibility, or recovery risks
-- `test_strategy.issue_regression_test_type` — `unit` | `sql` | `smoke` | `not-feasible`
+- `test_strategy.issue_regression_test_type` — `unit` | `sql` | `smoke` | `integration` | `not-feasible`
 - `test_strategy.issue_regression_test_target` — exact test id, suite, file, or target location
 - `test_strategy.proof_of_fix` — what passing evidence must demonstrate
 - `test_strategy.followup_verification` — ordered list of targeted follow-up checks
