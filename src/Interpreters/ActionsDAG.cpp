@@ -80,7 +80,7 @@ void ActionsDAG::Node::toTree(JSONBuilder::JSONMap & map) const
         map.add("Result Type", result_type->getName());
 
     if (!result_name.empty())
-        map.add("Result Type", magic_enum::enum_name(type));
+        map.add("Result Name", result_name);
 
     if (column)
         map.add("Column", column->getName());
@@ -91,7 +91,6 @@ void ActionsDAG::Node::toTree(JSONBuilder::JSONMap & map) const
     if (type == ActionType::FUNCTION)
         map.add("Compiled", is_function_compiled);
 }
-
 
 ActionsDAG::ActionsDAG(const NamesAndTypesList & inputs_)
 {
@@ -123,7 +122,6 @@ ActionsDAG::ActionsDAG(const ColumnsWithTypeAndName & inputs_)
 ActionsDAG::Node & ActionsDAG::addNode(Node node)
 {
     auto & res = nodes.emplace_back(std::move(node));
-
     if (res.type == ActionType::INPUT)
         inputs.emplace_back(&res);
 
@@ -2945,6 +2943,5 @@ ActionsDAG::NodeRawConstPtrs ActionsDAG::filterNodesByAllowedInputs(
     nodes.resize(result_size);
     return nodes;
 }
-
 
 }

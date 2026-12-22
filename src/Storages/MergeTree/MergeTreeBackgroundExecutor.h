@@ -14,9 +14,12 @@
 #include <base/shared_ptr_helper.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/Stopwatch.h>
+#include <Common/Priority.h>
 #include <base/defines.h>
 #include <Storages/MergeTree/IExecutableTask.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/ProfileEvents.h>
 
 
 namespace DB
@@ -27,6 +30,13 @@ namespace ErrorCodes
 }
 
 struct TaskRuntimeData;
+struct TaskProfileEvents
+{
+    ProfileEvents::Event execute_ms = ProfileEvents::end();
+    ProfileEvents::Event cancel_ms = ProfileEvents::end();
+    ProfileEvents::Event reset_ms = ProfileEvents::end();
+    ProfileEvents::Event wait_ms = ProfileEvents::end();
+};
 using TaskRuntimeDataPtr = std::shared_ptr<TaskRuntimeData>;
 
 /**
@@ -35,9 +45,11 @@ using TaskRuntimeDataPtr = std::shared_ptr<TaskRuntimeData>;
  */
 struct TaskRuntimeData
 {
-    TaskRuntimeData(ExecutableTaskPtr && task_, CurrentMetrics::Metric metric_)
-        : task(std::move(task_))
+    TaskRuntimeData(ExecutableTaskPtr && task_, CurrentMetrics::Metric metric_, TaskProfileEvents events_)
+        : storage_id(task_->getStorageID())
+        , task(std::move(task_))
         , metric(metric_)
+        , events(events_)
     {
         /// Increment and decrement a metric with sequentially consistent memory order
         /// This is needed, because in unit test this metric is read from another thread
@@ -51,8 +63,38 @@ struct TaskRuntimeData
         CurrentMetrics::values[metric].fetch_sub(1);
     }
 
+    void cancel() const
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(events.cancel_ms);
+        if (task)
+            task->cancel();
+    }
+
+    void wait()
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(events.wait_ms);
+        is_done.wait();
+    }
+
+    bool executeStep() const
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(events.execute_ms);
+        return task->executeStep();
+    }
+
+    void resetTask()
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(events.reset_ms);
+        if (task)
+            task.reset();
+    }
+
+    /// Stored separately so that removeTasksCorrespondingToStorage can identify the task
+    /// even after resetTask() has nullified the task pointer.
+    StorageID storage_id;
     ExecutableTaskPtr task;
     CurrentMetrics::Metric metric;
+    TaskProfileEvents events;
     /// Guarded by MergeTreeBackgroundExecutor<>::mutex
     bool is_currently_deleting{false};
     /// Actually autoreset=false is needed only for unit test
@@ -60,7 +102,7 @@ struct TaskRuntimeData
     /// This scenario in not possible in reality.
     Poco::Event is_done{/*autoreset=*/false};
     /// This is equal to task->getPriority() not to do useless virtual calls in comparator
-    UInt64 priority{0};
+    Priority priority;
 
     /// By default priority queue will have max element at top
     static bool comparePtrByPriority(const TaskRuntimeDataPtr & lhs, const TaskRuntimeDataPtr & rhs)
@@ -85,17 +127,19 @@ public:
         queue.push_back(std::move(item));
     }
 
-    void cancelAndRemove(StorageID id)
+    std::vector<TaskRuntimeDataPtr> removeTasks(StorageID id)
     {
+        std::vector<TaskRuntimeDataPtr> res;
         for (auto & item : queue)
         {
-            if (item->task->getStorageID() == id)
-                item->task->cancel();
+            if (item->storage_id == id)
+                res.push_back(item);
         }
 
         auto it = std::remove_if(queue.begin(), queue.end(),
-            [&] (auto item) -> bool { return item->task->getStorageID() == id; });
+            [&] (auto && item) -> bool { return item->storage_id == id; });
         queue.erase(it, queue.end());
+        return res;
     }
 
     void setCapacity(size_t count) { queue.set_capacity(count); }
@@ -124,19 +168,18 @@ public:
         std::push_heap(buffer.begin(), buffer.end(), TaskRuntimeData::comparePtrByPriority);
     }
 
-    void cancelAndRemove(StorageID id)
+    std::vector<TaskRuntimeDataPtr> removeTasks(StorageID id)
     {
+        std::vector<TaskRuntimeDataPtr> res;
         for (auto & item : buffer)
         {
-            if (item->task->getStorageID() == id)
-                item->task->cancel();
+            if (item->storage_id == id)
+                res.push_back(item);
         }
 
-        auto it = std::remove_if(buffer.begin(), buffer.end(),
-            [&] (auto item) -> bool { return item->task->getStorageID() == id; });
-        buffer.erase(it, buffer.end());
-
+        std::erase_if(buffer, [&] (auto && item) -> bool { return item->storage_id == id; });
         std::make_heap(buffer.begin(), buffer.end(), TaskRuntimeData::comparePtrByPriority);
+        return res;
     }
 
     void setCapacity(size_t count) { buffer.reserve(count); }
@@ -183,7 +226,11 @@ public:
         String name_,
         size_t threads_count_,
         size_t max_tasks_count_,
-        CurrentMetrics::Metric metric_);
+        CurrentMetrics::Metric metric_,
+        ProfileEvents::Event execute_profile_event_,
+        ProfileEvents::Event cancel_profile_event_,
+        ProfileEvents::Event reset_profile_event_,
+        ProfileEvents::Event wait_profile_event_);
 
     ~MergeTreeBackgroundExecutor();
 
@@ -211,6 +258,7 @@ private:
     bool shutdown TSA_GUARDED_BY(mutex) = false;
     std::unique_ptr<ThreadPool> pool;
     LoggerPtr log = getLogger("MergeTreeBackgroundExecutor");
+    TaskProfileEvents task_events;
 };
 
 extern template class MergeTreeBackgroundExecutor<MergeMutateRuntimeQueue>;

@@ -212,7 +212,7 @@ IcebergSource::IcebergSource(
     , file_iterator(file_iterator_)
     , download_thread_num(download_thread_num_)
     , create_reader_pool(CurrentMetrics::StorageS3Threads, CurrentMetrics::StorageS3ThreadsActive, 1)
-    , create_reader_scheduler(threadPoolCallbackRunner<ReaderHolder>(create_reader_pool, "CreateS3Reader"))
+    , create_reader_scheduler(threadPoolCallbackRunnerUnsafe<ReaderHolder>(create_reader_pool, "CreateS3Reader"))
 {
     reader = createReader();
     if (reader)

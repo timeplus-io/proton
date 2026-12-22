@@ -155,12 +155,14 @@ public:
             }
             else
             {
+
+                /// Usage of lhs and rhs is fine. The references belong to *this and will outlive `runner`, so the order of destruction is ok
                 ThreadPoolCallbackRunnerLocal<void> runner(*thread_pool, "UniqExactMerger");
                 try
                 {
                     auto next_bucket_to_merge = std::make_shared<std::atomic_uint32_t>(0);
 
-                    auto thread_func = [&lhs, &rhs, next_bucket_to_merge, is_cancelled, thread_group = CurrentThread::getGroup()]()
+                    auto thread_func = [&lhs, &rhs, next_bucket_to_merge, is_cancelled]()
                     {
                         while (true)
                         {
@@ -174,15 +176,16 @@ public:
                         }
                     };
 
-                    for (size_t i = 0; i < std::min<size_t>(thread_pool->getMaxThreads(), rhs.NUM_BUCKETS); ++i)
-                        runner(thread_func, Priority{});
-                    runner.waitForAllToFinishAndRethrowFirstError();
+                    const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool->getMaxThreads(), rhs.NUM_BUCKETS);
+                    for (size_t i = 0; i < max_threads_to_enqueue; ++i)
+                        runner.enqueueAndKeepTrack(thread_func, Priority{});
                 }
                 catch (...)
                 {
                     is_cancelled->store(true);
-                    runner.waitForAllToFinishAndRethrowFirstError();
+                    throw;
                 }
+                runner.waitForAllToFinishAndRethrowFirstError();
             }
         }
     }

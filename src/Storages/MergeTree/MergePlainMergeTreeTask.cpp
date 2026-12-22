@@ -17,14 +17,14 @@ namespace ErrorCodes
 }
 
 
-StorageID MergePlainMergeTreeTask::getStorageID()
+StorageID MergePlainMergeTreeTask::getStorageID() const
 {
     return storage.getStorageID();
 }
 
 void MergePlainMergeTreeTask::onCompleted()
 {
-    bool delay = (state == State::SUCCESS) || force_delay;
+    bool delay = state == State::SUCCESS;
     task_result_callback(delay);
 }
 
@@ -62,12 +62,12 @@ bool MergePlainMergeTreeTask::executeStep()
             /// proton : starts.
             catch (DB::Exception & e)
             {
-                /// issue-973, when memory limit is hit, we shall not retry merge anymore. Flag it and rethrow,
-                /// the `onCompleted()` logic will try merge next time
+                /// Memory-limited failures must not be re-selected immediately: the executor's
+                /// failure path never reports completion, so back off at merge selection instead.
                 e.addMessage(storage.getName());
 
                 if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
-                    force_delay = true;
+                    storage.backoffAfterMemoryLimitedMergeFailure();
 
                 write_part_log(ExecutionStatus::fromCurrentException());
                 throw;
@@ -169,6 +169,10 @@ void MergePlainMergeTreeTask::finish()
     write_part_log({});
     StorageMergeTree::incrementMergedPartsProfileEvent(new_part->getType());
     transfer_profile_counters_to_initial_query();
+
+    /// proton : starts
+    storage.resetMemoryLimitedMergeBackoff();
+    /// proton : ends
 }
 
 void MergePlainMergeTreeTask::cancel() noexcept

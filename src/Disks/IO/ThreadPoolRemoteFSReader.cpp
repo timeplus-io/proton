@@ -1,17 +1,17 @@
-#include "ThreadPoolRemoteFSReader.h"
+#include <Disks/IO/ThreadPoolRemoteFSReader.h>
 
-#include "config.h"
-#include <Common/ThreadPool_fwd.h>
-#include <Common/Exception.h>
-#include <Common/ProfileEvents.h>
+#include <IO/AsyncReadCounters.h>
+#include <IO/SeekableReadBuffer.h>
+#include <base/getThreadId.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/Stopwatch.h>
-#include <Common/assert_cast.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
-#include <IO/SeekableReadBuffer.h>
-#include <IO/AsyncReadCounters.h>
-#include <base/getThreadId.h>
+#include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
+#include <Common/ThreadPool_fwd.h>
+#include <Common/assert_cast.h>
+#include "config.h"
 
 #include <future>
 #include <memory>
@@ -71,7 +71,7 @@ ThreadPoolRemoteFSReader::ThreadPoolRemoteFSReader(size_t pool_size, size_t queu
 std::future<IAsynchronousReader::Result> ThreadPoolRemoteFSReader::submit(Request request)
 {
     ProfileEventTimeIncrement<Microseconds> elapsed(ProfileEvents::ThreadpoolReaderSubmit);
-    return scheduleFromThreadPool<Result>([request]() -> Result
+    return scheduleFromThreadPoolUnsafe<Result>([request]() -> Result
     {
         CurrentMetrics::Increment metric_increment{CurrentMetrics::RemoteRead};
         auto * remote_fs_fd = assert_cast<RemoteFSFileDescriptor *>(request.descriptor.get());

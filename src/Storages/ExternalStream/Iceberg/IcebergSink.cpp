@@ -7,7 +7,7 @@
 #include <Formats/Avro/DataFileWriter.h>
 #include <Formats/Avro/OutputStreamWriteBufferAdapter.h>
 #include <Formats/FormatFactory.h>
-#include <IO/IOThreadPool.h>
+#include <IO/SharedThreadPools.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/WriteBufferFromS3.h>
 #include <Interpreters/Context.h>
@@ -152,7 +152,7 @@ void IcebergSink::consume(Chunk chunk)
             s3_configuration.request_settings,
             std::move(blob_log),
             std::nullopt,
-            threadPoolCallbackRunner<void>(IOThreadPool::get(), "S3ParallelWrite"),
+            threadPoolCallbackRunnerUnsafe<void>(getIOThreadPool().get(), "S3ParallelWrite"),
             context->getWriteSettings());
 
         /// Iceberg readers resolve columns by field id, so the Parquet schema must carry the table's ids.
@@ -389,7 +389,7 @@ void IcebergSink::writeManifestList() const
         s3_configuration.request_settings,
         std::move(blob_log),
         /*object_metadata_=*/std::nullopt,
-        threadPoolCallbackRunner<void>(IOThreadPool::get(), "S3ParallelRead"),
+        threadPoolCallbackRunnerUnsafe<void>(getIOThreadPool().get(), "S3ParallelRead"),
         context->getWriteSettings()};
 
     std::unordered_map<String, String> file_metadata;
@@ -461,7 +461,7 @@ void IcebergSink::writeManifest() const
         s3_configuration.request_settings,
         std::move(blob_log),
         /*object_metadata_=*/std::nullopt,
-        threadPoolCallbackRunner<void>(IOThreadPool::get(), "S3ParallelRead"),
+        threadPoolCallbackRunnerUnsafe<void>(getIOThreadPool().get(), "S3ParallelRead"),
         context->getWriteSettings()};
 
     std::unordered_map<String, String> file_metadata;

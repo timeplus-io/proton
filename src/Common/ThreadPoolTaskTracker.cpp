@@ -1,21 +1,20 @@
-#include "config.h"
-
-#include "ThreadPoolTaskTracker.h"
+#include <Common/ThreadPoolTaskTracker.h>
 
 namespace ProfileEvents
 {
-    extern const Event WriteBufferFromS3WaitInflightLimitMicroseconds;
+extern const Event WriteBufferFromS3WaitInflightLimitMicroseconds;
 }
 
 namespace DB
 {
 
-TaskTracker::TaskTracker(ThreadPoolCallbackRunner<void> scheduler_, size_t max_tasks_inflight_, LogSeriesLimiterPtr limitedLog_)
+TaskTracker::TaskTracker(ThreadPoolCallbackRunnerUnsafe<void> scheduler_, size_t max_tasks_inflight_, LogSeriesLimiterPtr limitedLog_)
     : is_async(bool(scheduler_))
     , scheduler(scheduler_ ? std::move(scheduler_) : syncRunner())
     , max_tasks_inflight(max_tasks_inflight_)
     , limitedLog(limitedLog_)
-{}
+{
+}
 
 TaskTracker::~TaskTracker()
 {
@@ -26,7 +25,7 @@ TaskTracker::~TaskTracker()
     safeWaitAll();
 }
 
-ThreadPoolCallbackRunner<void> TaskTracker::syncRunner()
+ThreadPoolCallbackRunnerUnsafe<void> TaskTracker::syncRunner()
 {
     return [](Callback && callback, int64_t) mutable -> std::future<void>
     {
@@ -60,7 +59,8 @@ void TaskTracker::safeWaitAll()
             {
                 /// Exceptions are not propagated
                 future.get();
-            } catch (...)
+            }
+            catch (...)
             {
                 /// But at least they are printed
                 tryLogCurrentException(__PRETTY_FUNCTION__);
@@ -115,13 +115,12 @@ void TaskTracker::add(Callback && func)
     auto future_placeholder = std::prev(futures.end());
 
     /// preallocation for the second issue
-    FinishedList pre_allocated_finished {future_placeholder};
+    FinishedList pre_allocated_finished{future_placeholder};
 
     Callback func_with_notification = [&, my_func=std::move(func), my_pre_allocated_finished=std::move(pre_allocated_finished)] () mutable
     {
         SCOPE_EXIT({
             DENY_ALLOCATIONS_IN_SCOPE;
-
             std::lock_guard lock(mutex);
             finished_futures.splice(finished_futures.end(), my_pre_allocated_finished);
             has_finished.notify_one();
@@ -150,7 +149,7 @@ void TaskTracker::waitTilInflightShrink()
     {
         std::unique_lock lock(mutex);
 
-        has_finished.wait(lock, [this] () TSA_REQUIRES(mutex) { return !finished_futures.empty(); });
+        has_finished.wait(lock, [this]() TSA_REQUIRES(mutex) { return !finished_futures.empty(); });
 
         for (auto & it : finished_futures)
         {

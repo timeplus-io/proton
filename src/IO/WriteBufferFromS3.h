@@ -9,7 +9,7 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteSettings.h>
 #include <Storages/StorageS3Settings.h>
-#include <Interpreters/threadPoolCallbackRunner.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <IO/S3/BlobStorageLogWriter.h>
 #include <Common/BufferAllocationPolicy.h>
 
@@ -32,7 +32,7 @@ class TaskTracker;
 class WriteBufferFromS3 final : public WriteBufferFromFileBase
 {
 public:
-    explicit WriteBufferFromS3(
+    WriteBufferFromS3(
         std::shared_ptr<const S3::Client> client_ptr_,
         const String & bucket_,
         const String & key_,
@@ -40,7 +40,7 @@ public:
         const S3Settings::RequestSettings & request_settings_,
         BlobStorageLogWriterPtr blob_log_,
         std::optional<std::map<String, String>> object_metadata_ = std::nullopt,
-        ThreadPoolCallbackRunner<void> schedule_ = {},
+        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {},
         const WriteSettings & write_settings_ = {});
 
     ~WriteBufferFromS3() override;

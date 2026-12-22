@@ -36,15 +36,16 @@ public:
         , task_result_callback(task_result_callback_)
     {
         for (auto & part : merge_mutate_entry->future_part->parts)
-            priority += part->getBytesOnDisk();
+            priority.value += part->getBytesOnDisk();
     }
 
     bool executeStep() override;
     void cancel() noexcept override;
 
     void onCompleted() override;
-    StorageID getStorageID() override;
-    UInt64 getPriority() override { return priority; }
+    StorageID getStorageID() const override;
+    Priority getPriority() const override { return priority; }
+    String getQueryId() const override { return getStorageID().getShortName() + "::" + merge_mutate_entry->future_part->name; }
 
 private:
     void prepare();
@@ -67,7 +68,7 @@ private:
     std::unique_ptr<Stopwatch> stopwatch;
     MergeTreeData::MutableDataPartPtr new_part;
 
-    UInt64 priority{0};
+    Priority priority;
 
     using MergeListEntryPtr = std::unique_ptr<MergeListEntry>;
     MergeListEntryPtr merge_list_entry;
