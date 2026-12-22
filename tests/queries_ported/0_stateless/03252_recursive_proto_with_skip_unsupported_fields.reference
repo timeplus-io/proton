@@ -1,0 +1,10 @@
+1
+Row 1:
+──────
+name:               fields
+type:               map(string, tuple(null_value enum8('NULL_VALUE' = 0), number_value float64, string_value string, bool_value uint8, list_value_values array(tuple(null_value enum8('NULL_VALUE' = 0), number_value float64, string_value string, bool_value uint8))))
+default_type:       
+default_expression: 
+comment:            
+codec_expression:   
+ttl_expression:     
