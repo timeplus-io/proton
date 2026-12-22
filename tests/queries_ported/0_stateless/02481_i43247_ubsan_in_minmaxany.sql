@@ -1,4 +1,6 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/43247
+-- Upstream (#110632) accepts MEMORY_LIMIT_EXCEEDED as an alternative code here; the local
+-- test hint parser only supports a single code, so keep CANNOT_READ_ALL_DATA.
 SELECT finalize_aggregation(CAST('aggregate_function(categoricalInformationValue, nullable(uint8), uint8)aggregate_function(categoricalInformationValue, nullable(uint8), uint8)',
                            'aggregate_function(min, string)')); -- { serverError CANNOT_READ_ALL_DATA }
 
