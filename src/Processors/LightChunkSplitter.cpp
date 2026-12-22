@@ -44,7 +44,7 @@ ShardChunks LightChunkSplitter::split(Chunk & chunk) const
         assert(columns.size() > key_column_position);
         const auto & key_col = columns[key_column_position]->convertToFullColumnIfConst();
         const auto & key_col_no_lc = recursiveRemoveLowCardinality(recursiveRemoveSparse(key_col));
-        key_col_no_lc->updateWeakHash32(hash);
+        hash.update(key_col_no_lc->getWeakHash32());
     }
 
     ShardChunks shard_chunks;

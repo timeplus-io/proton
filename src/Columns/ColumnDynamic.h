@@ -4,6 +4,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnString.h>
+#include <Common/WeakHash.h>
 #include <DataTypes/IDataType.h>
 
 
@@ -196,9 +197,9 @@ public:
 
     void updateHashWithValue(size_t n, SipHash & hash) const override;
 
-    void updateWeakHash32(WeakHash32 & hash) const override
+    WeakHash32 getWeakHash32() const override
     {
-        variant_column_ptr->updateWeakHash32(hash);
+        return variant_column_ptr->getWeakHash32();
     }
 
     void updateHashFast(SipHash & hash) const override

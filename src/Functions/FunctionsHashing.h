@@ -1550,8 +1550,7 @@ public:
     {
         try
         {
-            WeakHash32 hash(0);
-            arguments[0]->createColumn()->updateWeakHash32(hash);
+            arguments[0]->createColumn()->getWeakHash32();
         }
         catch (...)
         {
@@ -1568,9 +1567,12 @@ public:
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
+        WeakHash32 hash = arguments[0].column->getWeakHash32();
+        if (hash.getData().size() != input_rows_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Size of WeakHash32 does not match size of column: "
+                            "column size is {}, hash size is {}", input_rows_count, hash.getData().size());
+
         auto result = ColumnUInt32::create(input_rows_count);
-        WeakHash32 hash(input_rows_count);
-        arguments[0].column->updateWeakHash32(hash);
         result->getData() = std::move(hash.getData());
         return std::move(result);
     }

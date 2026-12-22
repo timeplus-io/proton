@@ -1,14 +1,15 @@
 #include <gtest/gtest.h>
 
-#include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -52,6 +53,13 @@ void checkColumn(
     }
 }
 
+inline void checkEqualHashes(const WeakHash32 & lhs, const WeakHash32 & rhs)
+{
+    ASSERT_EQ(lhs.getData().size(), rhs.getData().size());
+    for (size_t i = 0; i < lhs.getData().size(); ++i)
+        ASSERT_EQ(lhs.getData()[i], rhs.getData()[i]) << "at row " << i;
+}
+
 TEST(WeakHash32, ColumnVectorU8)
 {
     auto col = ColumnUInt8::create();
@@ -63,8 +71,7 @@ TEST(WeakHash32, ColumnVectorU8)
             data.push_back(i);
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -80,8 +87,7 @@ TEST(WeakHash32, ColumnVectorI8)
             data.push_back(i);
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -97,8 +103,7 @@ TEST(WeakHash32, ColumnVectorU16)
             data.push_back(i);
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -114,8 +119,7 @@ TEST(WeakHash32, ColumnVectorI16)
             data.push_back(i);
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -131,8 +135,7 @@ TEST(WeakHash32, ColumnVectorU32)
             data.push_back(i << 16u);
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -148,8 +151,7 @@ TEST(WeakHash32, ColumnVectorI32)
             data.push_back(i << 16); //-V610
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -165,8 +167,7 @@ TEST(WeakHash32, ColumnVectorU64)
             data.push_back(i << 32u);
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -182,8 +183,7 @@ TEST(WeakHash32, ColumnVectorI64)
             data.push_back(i << 32); //-V610
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -207,8 +207,7 @@ TEST(WeakHash32, ColumnVectorU128)
         }
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), eq_data);
 }
@@ -224,8 +223,7 @@ TEST(WeakHash32, ColumnVectorI128)
             data.push_back(i << 32); //-V610
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -241,8 +239,7 @@ TEST(WeakHash32, ColumnDecimal32)
             data.push_back(i << 16); //-V610
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -258,8 +255,7 @@ TEST(WeakHash32, ColumnDecimal64)
             data.push_back(i << 32); //-V610
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -275,8 +271,7 @@ TEST(WeakHash32, ColumnDecimal128)
             data.push_back(i << 32); //-V610
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), col->getData());
 }
@@ -297,8 +292,7 @@ TEST(WeakHash32, ColumnString1)
         }
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), data);
 }
@@ -334,8 +328,7 @@ TEST(WeakHash32, ColumnString2)
         }
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), data);
 }
@@ -372,8 +365,7 @@ TEST(WeakHash32, ColumnString3)
         }
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), data);
 }
@@ -400,8 +392,7 @@ TEST(WeakHash32, ColumnFixedString)
         }
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), data);
 }
@@ -447,8 +438,7 @@ TEST(WeakHash32, ColumnArray)
 
     auto col_arr = ColumnArray::create(std::move(val), std::move(off));
 
-    WeakHash32 hash(col_arr->size());
-    col_arr->updateWeakHash32(hash);
+    WeakHash32 hash = col_arr->getWeakHash32();
 
     checkColumn(hash.getData(), eq_data);
 }
@@ -482,8 +472,7 @@ TEST(WeakHash32, ColumnArray2)
 
     auto col_arr = ColumnArray::create(std::move(val), std::move(off));
 
-    WeakHash32 hash(col_arr->size());
-    col_arr->updateWeakHash32(hash);
+    WeakHash32 hash = col_arr->getWeakHash32();
 
     checkColumn(hash.getData(), eq_data);
 }
@@ -539,8 +528,7 @@ TEST(WeakHash32, ColumnArrayArray)
     auto col_arr = ColumnArray::create(std::move(val), std::move(off));
     auto col_arr_arr = ColumnArray::create(std::move(col_arr), std::move(off2));
 
-    WeakHash32 hash(col_arr_arr->size());
-    col_arr_arr->updateWeakHash32(hash);
+    WeakHash32 hash = col_arr_arr->getWeakHash32();
 
     checkColumn(hash.getData(), eq_data);
 }
@@ -558,10 +546,10 @@ TEST(WeakHash32, ColumnConst)
 
     auto col_const = ColumnConst::create(std::move(inner_col), 256);
 
-    WeakHash32 hash(col_const->size());
-    col_const->updateWeakHash32(hash);
+    WeakHash32 hash = col_const->getWeakHash32();
 
     checkColumn(hash.getData(), data);
+    checkEqualHashes(hash, cls->getWeakHash32());
 }
 
 TEST(WeakHash32, ColumnLowcardinality)
@@ -579,10 +567,10 @@ TEST(WeakHash32, ColumnLowcardinality)
         }
     }
 
-    WeakHash32 hash(col->size());
-    col->updateWeakHash32(hash);
+    WeakHash32 hash = col->getWeakHash32();
 
     checkColumn(hash.getData(), data);
+    checkEqualHashes(hash, eq->getWeakHash32());
 }
 
 TEST(WeakHash32, ColumnNullable)
@@ -603,12 +591,83 @@ TEST(WeakHash32, ColumnNullable)
         }
     }
 
+    WeakHash32 underlying_hash = col->getWeakHash32();
     auto col_null = ColumnNullable::create(std::move(col), std::move(mask));
 
-    WeakHash32 hash(col_null->size());
-    col_null->updateWeakHash32(hash);
+    WeakHash32 hash = col_null->getWeakHash32();
 
     checkColumn(hash.getData(), eq);
+    for (size_t i = 0; i < col_null->size(); ++i)
+        ASSERT_EQ(hash.getData()[i], col_null->isNullAt(i) ? WeakHash32::kDefaultInitialValue : underlying_hash.getData()[i])
+            << "at row " << i;
+}
+
+TEST(WeakHash32, ColumnSparse)
+{
+    auto dense = ColumnUInt8::create();
+    auto & dense_data = dense->getData();
+
+    MutableColumnPtr values = ColumnUInt8::create();
+    MutableColumnPtr offsets = ColumnUInt64::create();
+    auto & values_data = assert_cast<ColumnUInt8 &>(*values).getData();
+    auto & offsets_data = assert_cast<ColumnUInt64 &>(*offsets).getData();
+
+    /// Default value at index 0.
+    values_data.push_back(0);
+
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        if (i % 7 == 0)
+        {
+            UInt8 value = static_cast<UInt8>(i % 251 + 1);
+            dense_data.push_back(value);
+            values_data.push_back(value);
+            offsets_data.push_back(i);
+        }
+        else
+        {
+            dense_data.push_back(0);
+        }
+    }
+
+    auto sparse = ColumnSparse::create(std::move(values), std::move(offsets), dense->size());
+
+    WeakHash32 sparse_hash = sparse->getWeakHash32();
+
+    checkEqualHashes(sparse_hash, dense->getWeakHash32());
+    checkColumn(sparse_hash.getData(), dense->getData());
+}
+
+TEST(WeakHash32, ColumnSparseString)
+{
+    auto dense = ColumnString::create();
+
+    MutableColumnPtr values = ColumnString::create();
+    MutableColumnPtr offsets = ColumnUInt64::create();
+    auto & values_column = assert_cast<ColumnString &>(*values);
+    auto & offsets_data = assert_cast<ColumnUInt64 &>(*offsets).getData();
+
+    /// Default (empty) value at index 0.
+    values_column.insertDefault();
+
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        if (i % 5 == 0)
+        {
+            std::string value = "value_" + std::to_string(i);
+            dense->insertData(value.data(), value.size());
+            values_column.insertData(value.data(), value.size());
+            offsets_data.push_back(i);
+        }
+        else
+        {
+            dense->insertDefault();
+        }
+    }
+
+    auto sparse = ColumnSparse::create(std::move(values), std::move(offsets), dense->size());
+
+    checkEqualHashes(sparse->getWeakHash32(), dense->getWeakHash32());
 }
 
 TEST(WeakHash32, ColumnTupleUInt64UInt64)
@@ -636,8 +695,7 @@ TEST(WeakHash32, ColumnTupleUInt64UInt64)
     columns.emplace_back(std::move(col2));
     auto col_tuple = ColumnTuple::create(std::move(columns));
 
-    WeakHash32 hash(col_tuple->size());
-    col_tuple->updateWeakHash32(hash);
+    WeakHash32 hash = col_tuple->getWeakHash32();
 
     checkColumn(hash.getData(), eq);
 }
@@ -674,8 +732,7 @@ TEST(WeakHash32, ColumnTupleUInt64String)
     columns.emplace_back(std::move(col2));
     auto col_tuple = ColumnTuple::create(std::move(columns));
 
-    WeakHash32 hash(col_tuple->size());
-    col_tuple->updateWeakHash32(hash);
+    WeakHash32 hash = col_tuple->getWeakHash32();
 
     checkColumn(hash.getData(), eq);
 }
@@ -712,8 +769,7 @@ TEST(WeakHash32, ColumnTupleUInt64FixedString)
     columns.emplace_back(std::move(col2));
     auto col_tuple = ColumnTuple::create(std::move(columns));
 
-    WeakHash32 hash(col_tuple->size());
-    col_tuple->updateWeakHash32(hash);
+    WeakHash32 hash = col_tuple->getWeakHash32();
 
     checkColumn(hash.getData(), eq);
 }
@@ -759,8 +815,7 @@ TEST(WeakHash32, ColumnTupleUInt64Array)
     columns.emplace_back(ColumnArray::create(std::move(val), std::move(off)));
     auto col_tuple = ColumnTuple::create(std::move(columns));
 
-    WeakHash32 hash(col_tuple->size());
-    col_tuple->updateWeakHash32(hash);
+    WeakHash32 hash = col_tuple->getWeakHash32();
 
     checkColumn(hash.getData(), eq_data);
 }

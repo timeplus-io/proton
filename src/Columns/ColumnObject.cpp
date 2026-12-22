@@ -978,13 +978,17 @@ void ColumnObject::updateHashWithValue(size_t n, SipHash & hash) const
     }
 }
 
-void ColumnObject::updateWeakHash32(WeakHash32 & hash) const
+WeakHash32 ColumnObject::getWeakHash32() const
 {
+    WeakHash32 hash(size());
+
     for (const auto & [_, column] : typed_paths)
-        column->updateWeakHash32(hash);
+        hash.update(column->getWeakHash32());
     for (const auto & [_, column] : dynamic_paths_ptrs)
-        column->updateWeakHash32(hash);
-    shared_data->updateWeakHash32(hash);
+        hash.update(column->getWeakHash32());
+    hash.update(shared_data->getWeakHash32());
+
+    return hash;
 }
 
 void ColumnObject::updateHashFast(SipHash & hash) const

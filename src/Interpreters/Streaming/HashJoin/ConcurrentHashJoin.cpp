@@ -500,7 +500,7 @@ IColumn::Selector ConcurrentHashJoin::selectDispatchBlock(const std::vector<size
     {
         const auto & key_col = from_block.getByPosition(key_column_position).column->convertToFullColumnIfConst();
         const auto & key_col_no_lc = recursiveRemoveLowCardinality(recursiveRemoveSparse(key_col));
-        key_col_no_lc->updateWeakHash32(hash);
+        hash.update(key_col_no_lc->getWeakHash32());
     }
     return hashToSelector(hash, num_shards);
 }
