@@ -291,9 +291,11 @@ void runPipCommand(const std::vector<std::string> & args, bool log_failure_as_er
         auto capture_value = PyObjectPtr{PyBool_FromLong(1)};
         PyDict_SetItem(kwargs.get(), capture_key.get(), capture_value.get());
 
-        auto text_key = PyObjectPtr{PyUnicode_FromString("text")};
-        auto text_value = PyObjectPtr{PyBool_FromLong(1)};
-        PyDict_SetItem(kwargs.get(), text_key.get(), text_value.get());
+        /// pip draws a U+2501 progress bar whenever a download exceeds 512 KB and is not served
+        /// from its HTTP cache. Under the C locale `text=True` would decode that as ASCII and
+        /// raise UnicodeDecodeError - after pip had already installed the package - surfacing
+        /// here as a bare "pip command failed". See applyPipSubprocessDecoding().
+        applyPipSubprocessDecoding(kwargs.get());
 
         auto env_key = PyObjectPtr{PyUnicode_FromString("env")};
         auto os_module = PyObjectPtr{PyImport_ImportModule("os")};
@@ -311,6 +313,7 @@ void runPipCommand(const std::vector<std::string> & args, bool log_failure_as_er
         if (!result)
         {
             std::string stderr_msg;
+            std::string exception_msg;
             if (PyErr_Occurred())
             {
                 PyObject * ptype = nullptr;
@@ -330,6 +333,17 @@ void runPipCommand(const std::vector<std::string> & args, bool log_failure_as_er
                     }
                 }
 
+                /// Not every failure is a CalledProcessError: subprocess.run also raises from its
+                /// own machinery (decoding the child's output, spawn failures), and those carry no
+                /// stderr. Without the type and message such a failure is undiagnosable from logs,
+                /// so keep them as a fallback.
+                if (stderr_msg.empty() && pvalue)
+                {
+                    auto exc_str = PyObjectPtr{PyObject_Str(pvalue)};
+                    const char * exc_cstr = exc_str ? PyUnicode_AsUTF8(exc_str.get()) : nullptr;
+                    exception_msg = fmt::format("{}: {}", Py_TYPE(pvalue)->tp_name, exc_cstr ? exc_cstr : "<unprintable>");
+                }
+
                 Py_XDECREF(ptype);
                 Py_XDECREF(pvalue);
                 Py_XDECREF(ptraceback);
@@ -341,6 +355,8 @@ void runPipCommand(const std::vector<std::string> & args, bool log_failure_as_er
             {
                 if (!stderr_msg.empty())
                     LOG_ERROR(logger, "pip command failed: {} -m pip{}, stderr: {}", interpreter_info.path, args_str, stderr_msg);
+                else if (!exception_msg.empty())
+                    LOG_ERROR(logger, "pip command failed: {} -m pip{}, exception: {}", interpreter_info.path, args_str, exception_msg);
                 else
                     LOG_ERROR(logger, "pip command failed: {} -m pip{}", interpreter_info.path, args_str);
             }
@@ -348,6 +364,8 @@ void runPipCommand(const std::vector<std::string> & args, bool log_failure_as_er
             std::string error_message = fmt::format("pip command failed: {} -m pip{}", interpreter_info.path, args_str);
             if (!stderr_msg.empty())
                 error_message += fmt::format(", stderr: {}", stderr_msg);
+            else if (!exception_msg.empty())
+                error_message += fmt::format(", exception: {}", exception_msg);
 
             throw Exception::createRuntime(ErrorCodes::PYTHON_PIP_ERROR, error_message);
         }
@@ -1227,9 +1245,9 @@ std::string PythonPackage::getActualInstalledVersion(LoggerPtr logger) const
         auto capture_value = PyObjectPtr{PyBool_FromLong(1)};
         PyDict_SetItem(kwargs.get(), capture_key.get(), capture_value.get());
 
-        auto text_key = PyObjectPtr{PyUnicode_FromString("text")};
-        auto text_value = PyObjectPtr{PyBool_FromLong(1)};
-        PyDict_SetItem(kwargs.get(), text_key.get(), text_value.get());
+        /// `pip show` summaries routinely carry non-ASCII, and under the C locale `text=True`
+        /// would raise UnicodeDecodeError and silently lose the installed version.
+        applyPipSubprocessDecoding(kwargs.get());
 
         auto check_key = PyObjectPtr{PyUnicode_FromString("check")};
         auto check_value = PyObjectPtr{PyBool_FromLong(0)};

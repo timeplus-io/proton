@@ -747,4 +747,18 @@ PyObjectPtr normalizePythonListForTuple(const PyObjectPtr & py_list, size_t tupl
 
     return PyObjectPtr::borrow(py_list.get());
 }
+
+void applyPipSubprocessDecoding(PyObject * kwargs)
+{
+    /// Deliberately NOT `text=True`: that decodes with the locale encoding, which is ASCII
+    /// whenever LANG/LC_ALL are unset. errors="replace" keeps an unexpected byte from failing
+    /// an install that otherwise succeeded.
+    auto encoding_key = PyObjectPtr{PyUnicode_FromString("encoding")};
+    auto encoding_value = PyObjectPtr{PyUnicode_FromString("utf-8")};
+    PyDict_SetItem(kwargs, encoding_key.get(), encoding_value.get());
+
+    auto errors_key = PyObjectPtr{PyUnicode_FromString("errors")};
+    auto errors_value = PyObjectPtr{PyUnicode_FromString("replace")};
+    PyDict_SetItem(kwargs, errors_key.get(), errors_value.get());
+}
 }
