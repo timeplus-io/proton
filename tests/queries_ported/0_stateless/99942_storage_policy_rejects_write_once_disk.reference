@@ -1,0 +1,3 @@
+write_once=1
+rejected write-once disk
+policies=0

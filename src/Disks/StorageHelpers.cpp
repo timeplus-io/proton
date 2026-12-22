@@ -3,6 +3,7 @@
 #include <Cluster/Protocol/DiskDescriptor.h>
 #include <Cluster/Protocol/StoragePolicyDescriptor.h>
 
+#include <Disks/IDisk.h>
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateDiskQuery.h>
@@ -166,9 +167,22 @@ cluster::protocol::StoragePolicyDescriptorPtr getStoragePolicyDescriptorFromConf
             if (startsWith(disk, "disk"))
             {
                 auto disk_name = config->getString(volume_key + "." + disk);
-                if (!disk_map.contains(disk_name))
+                auto disk_it = disk_map.find(disk_name);
+                if (disk_it == disk_map.end())
                     throw Exception(
                         ErrorCodes::INVALID_CONFIG_PARAMETER, "Disk '{}' in volume '{}' does not exists.", disk_name, target_desc.name);
+
+                /// Moving a part renames its staging dir; read-only/write-once (s3_plain) disks cannot, so the mover loops forever.
+                if (disk_it->second->isReadOnly() || disk_it->second->isWriteOnce())
+                    throw Exception(
+                        ErrorCodes::INVALID_CONFIG_PARAMETER,
+                        "Disk '{}' in volume '{}' is {} and cannot store data parts, so it cannot be used in storage policy {}. "
+                        "Use a writable disk that supports renames, such as 'local' or 's3'.",
+                        disk_name,
+                        target_desc.name,
+                        disk_it->second->isReadOnly() ? "read-only" : "write-once (e.g. s3_plain)",
+                        backQuote(policy_name));
+
                 target_desc.disk_names.push_back(disk_name);
             }
         }
