@@ -1,31 +1,28 @@
 #include <Formats/ProtobufSerializer.h>
-#include "Common/formatIPv6.h"
 
 #if USE_PROTOBUF
 #   include <Columns/ColumnAggregateFunction.h>
 #   include <Columns/ColumnArray.h>
 #   include <Columns/ColumnDecimal.h>
+#   include <Columns/ColumnFixedString.h>
 #   include <Columns/ColumnLowCardinality.h>
 #   include <Columns/ColumnMap.h>
 #   include <Columns/ColumnNullable.h>
-#   include <Columns/ColumnFixedString.h>
 #   include <Columns/ColumnString.h>
 #   include <Columns/ColumnTuple.h>
 #   include <Columns/ColumnVector.h>
-#   include <Common/PODArray.h>
-#   include <Common/quoteString.h>
 #   include <Core/DecimalComparison.h>
 #   include <DataTypes/DataTypeAggregateFunction.h>
 #   include <DataTypes/DataTypeArray.h>
-#   include <DataTypes/DataTypesDecimal.h>
 #   include <DataTypes/DataTypeDateTime64.h>
 #   include <DataTypes/DataTypeEnum.h>
 #   include <DataTypes/DataTypeFixedString.h>
 #   include <DataTypes/DataTypeLowCardinality.h>
 #   include <DataTypes/DataTypeMap.h>
 #   include <DataTypes/DataTypeNullable.h>
-#   include <DataTypes/DataTypeTuple.h>
 #   include <DataTypes/DataTypeString.h>
+#   include <DataTypes/DataTypeTuple.h>
+#   include <DataTypes/DataTypesDecimal.h>
 #   include <DataTypes/Serializations/SerializationDecimal.h>
 #   include <DataTypes/Serializations/SerializationFixedString.h>
 #   include <Formats/ProtobufReader.h>
@@ -37,16 +34,21 @@
 #   include <IO/WriteBufferFromString.h>
 #   include <IO/WriteHelpers.h>
 #   include <base/range.h>
+#   include <base/scope_guard.h>
 #   include <base/sort.h>
-#   include <google/protobuf/descriptor.h>
-#   include <google/protobuf/descriptor.pb.h>
+#   include <Common/PODArray.h>
+#   include <Common/checkStackSize.h>
+#   include <Common/logger_useful.h>
+#   include <Common/quoteString.h>
+
 #   include <boost/algorithm/string.hpp>
 #   include <boost/container/flat_map.hpp>
 #   include <boost/container/flat_set.hpp>
 #   include <boost/numeric/conversion/cast.hpp>
 #   include <boost/range/algorithm.hpp>
-#   include <boost/range/algorithm_ext/erase.hpp>
-#   include <Common/logger_useful.h>
+#   include <google/protobuf/descriptor.h>
+#   include <google/protobuf/descriptor.pb.h>
+
 
 namespace DB
 {
@@ -61,6 +63,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -68,6 +71,11 @@ namespace
     using FieldDescriptor = google::protobuf::FieldDescriptor;
     using MessageDescriptor = google::protobuf::Descriptor;
     using FieldTypeId = google::protobuf::FieldDescriptor::Type;
+
+    /// The maximum nesting depth of messages we process. The schema is provided by the user,
+    /// and a chain of distinct messages, each having a field of the type of the next one, is not limited
+    /// by the protobuf library, while the functions below process it recursively.
+    constexpr size_t MAX_PROTOBUF_MESSAGE_NESTING_DEPTH = 1000;
 
 
     /// Compares column's name with protobuf field's name.
@@ -97,7 +105,7 @@ namespace
 
         static char convertChar(char c)
         {
-            c = tolower(c);
+            c = static_cast<char>(tolower(c));
             if (c == '.')
                 c = '_';
             return c;
@@ -128,7 +136,7 @@ namespace
 
     std::string_view googleWrapperColumnName(const FieldDescriptor & field_descriptor)
     {
-        assert(isGoogleWrapperField(field_descriptor));
+        chassert(isGoogleWrapperField(field_descriptor));
         return field_descriptor.message_type()->field(0)->name();
     }
 
@@ -225,33 +233,33 @@ namespace
         template <typename NumberType>
         void writeInt(NumberType value)
         {
-            auto casted = castNumber<Int64>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeInt(field_tag, casted);
+            auto cast = castNumber<Int64>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeInt(field_tag, cast);
         }
 
         template <typename NumberType>
         void writeSInt(NumberType value)
         {
-            auto casted = castNumber<Int64>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeSInt(field_tag, casted);
+            auto cast = castNumber<Int64>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeSInt(field_tag, cast);
         }
 
         template <typename NumberType>
         void writeUInt(NumberType value)
         {
-            auto casted = castNumber<UInt64>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeUInt(field_tag, casted);
+            auto cast = castNumber<UInt64>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeUInt(field_tag, cast);
         }
 
         template <typename FieldType, typename NumberType>
         void writeFixed(NumberType value)
         {
-            auto casted = castNumber<FieldType>(value);
-            if (casted != 0 || !skip_zero_or_empty)
-                writer->writeFixed(field_tag, casted);
+            auto cast = castNumber<FieldType>(value);
+            if (cast != 0 || !skip_zero_or_empty)
+                writer->writeFixed(field_tag, cast);
         }
 
         Int64 readInt() { return reader->readInt(); }
@@ -278,12 +286,12 @@ namespace
         {
             try
             {
-                DestType result;
+                DestType result{};
                 ReadBufferFromMemory buf(str.data(), str.length());
                 readText(result, buf);
                 return result;
             }
-            catch (...)
+            catch (const Exception &)
             {
                 cannotConvertValue(str, "string", TypeName<DestType>);
             }
@@ -294,7 +302,7 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
-            DestType result;
+            DestType result{};
             try
             {
                 /// TODO: use accurate::convertNumeric() maybe?
@@ -993,7 +1001,7 @@ namespace
             const ProtobufReaderOrWriter & reader_or_writer_)
             : BaseClass(column_name_, field_descriptor_, reader_or_writer_), enum_data_type(enum_data_type_)
         {
-            assert(enum_data_type);
+            chassert(enum_data_type);
             setFunctions();
             prepareEnumMapping();
         }
@@ -1353,8 +1361,7 @@ namespace
                             UInt64 u64 = readUInt();
                             if (u64 < 2)
                                 return numberToDecimal(static_cast<UInt64>(u64 != 0));
-                            else
-                                cannotConvertValue(toString(u64), field_descriptor.type_name(), TypeName<DecimalType>);
+                            cannotConvertValue(toString(u64), field_descriptor.type_name(), TypeName<DecimalType>);
                         };
 
                         default_function = [this]() -> DecimalType
@@ -1673,9 +1680,7 @@ namespace
             ReadBufferFromString buf{str};
             time_t tm = 0;
             readDateTimeText(tm, buf, lut);
-            if (tm < 0)
-                tm = 0;
-            return tm;
+            return std::max<time_t>(tm, 0);
         }
     };
 
@@ -1835,6 +1840,7 @@ namespace
 
     using ProtobufSerializerInterval = ProtobufSerializerNumber<Int64>;
 
+
     /// Serializes a ColumnAggregateFunction to a field of type TYPE_STRING or TYPE_BYTES.
     class ProtobufSerializerAggregateFunction : public ProtobufSerializerSingleValue
     {
@@ -1863,7 +1869,7 @@ namespace
         {
             auto & column_af = assert_cast<ColumnAggregateFunction &>(column->assumeMutableRef());
             Arena & arena = column_af.createOrGetArena();
-            AggregateDataPtr data;
+            AggregateDataPtr data = nullptr;
             readStr(text_buffer);
             data = stringToData(text_buffer, arena);
 
@@ -2257,8 +2263,7 @@ namespace
             , field_descriptor(field_descriptor_)
             , element_serializers(std::move(element_serializers_))
         {
-            assert(tuple_size);
-            assert(tuple_size == element_serializers.size());
+            chassert(tuple_size == element_serializers.size());
         }
 
         void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
@@ -2415,7 +2420,11 @@ namespace
                 for (size_t column_index : info.column_indices)
                 {
                     if (column_index >= num_columns_)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong column index {}, expected column indices <{}", column_index, num_columns_);
+                        throw Exception(
+                            ErrorCodes::LOGICAL_ERROR,
+                            "Wrong column index {}, expected column indices <{}",
+                            column_index,
+                            num_columns_);
                     field_columns.emplace_back(columns_[column_index]);
                 }
                 info.field_serializer->setColumns(field_columns.data(), field_columns.size());
@@ -2707,9 +2716,9 @@ namespace
                 first_call_of_read_row = false;
             }
 
-            int field_tag;
-            [[maybe_unused]] bool ret = reader->readFieldNumber(field_tag);
-            assert(ret);
+            int field_tag = 0;
+            if (!reader->readFieldNumber(field_tag))
+                throw Exception(ErrorCodes::PROTOBUF_BAD_CAST, "Unexpected end of ProtobufList message");
 
             serializer->readRow(row_num);
         }
@@ -2747,7 +2756,7 @@ namespace
                 wrongNumberOfColumns(num_columns, "1");
             const auto & column_tuple = assert_cast<const ColumnTuple &>(*columns[0]);
             size_t tuple_size = column_tuple.tupleSize();
-            assert(tuple_size);
+            chassert(tuple_size);
             Columns element_columns;
             element_columns.reserve(tuple_size);
             for (size_t i : collections::range(tuple_size))
@@ -3003,15 +3012,13 @@ namespace
 #endif
                 return message_serializer;
             }
-            else
-            {
-                auto envelope_serializer = std::make_unique<ProtobufSerializerEnvelope>(std::move(message_serializer), reader_or_writer);
-                *root_serializer_ptr = envelope_serializer.get();
-#if 0
+
+            auto envelope_serializer = std::make_unique<ProtobufSerializerEnvelope>(std::move(message_serializer), reader_or_writer);
+            *root_serializer_ptr = envelope_serializer.get();
+#    if 0
                 LOG_INFO(getLogger("ProtobufSerializer"), "Serialization tree:\n{}", get_root_desc_function(0));
-#endif
-                return envelope_serializer;
-            }
+#    endif
+            return envelope_serializer;
         }
 
     private:
@@ -3074,6 +3081,7 @@ namespace
             return true;
         }
 
+
         /// Finds fields in the protobuf message which can be considered as matching
         /// for a specified column's name. The found fields can be nested messages,
         /// for that case suffixes are also returned.
@@ -3134,7 +3142,7 @@ namespace
         static void removeNonArrayElements(DataTypes & data_types, std::vector<T1> & elements1, std::vector<T2> & elements2)
         {
             size_t initial_size = data_types.size();
-            assert(initial_size == elements1.size() && initial_size == elements2.size());
+            chassert(initial_size == elements1.size() && initial_size == elements2.size());
             data_types.reserve(initial_size * 2);
             elements1.reserve(initial_size * 2);
             elements2.reserve(initial_size * 2);
@@ -3213,6 +3221,18 @@ namespace
             bool columns_are_reordered_outside,
             bool check_nested_while_filling_missing_columns)
         {
+            checkStackSize();
+
+            if (message_nesting_depth >= MAX_PROTOBUF_MESSAGE_NESTING_DEPTH)
+                throw Exception(
+                    ErrorCodes::TOO_DEEP_RECURSION,
+                    "Protobuf messages are nested too deeply (more than {} levels) at the message {}",
+                    MAX_PROTOBUF_MESSAGE_NESTING_DEPTH,
+                    quoteString(message_descriptor.full_name()));
+
+            ++message_nesting_depth;
+            SCOPE_EXIT({ --message_nesting_depth; });
+
             std::vector<ProtobufSerializerMessage::FieldDesc> field_descs;
             boost::container::flat_map<const FieldDescriptor *, std::string_view> field_descriptors_in_use;
 
@@ -3230,9 +3250,12 @@ namespace
                 auto it = field_descriptors_in_use.find(&field_descriptor_);
                 if (it != field_descriptors_in_use.end())
                 {
-                    throw Exception(ErrorCodes::MULTIPLE_COLUMNS_SERIALIZED_TO_SAME_PROTOBUF_FIELD,
+                    throw Exception(
+                        ErrorCodes::MULTIPLE_COLUMNS_SERIALIZED_TO_SAME_PROTOBUF_FIELD,
                         "Multiple columns ({}, {}) cannot be serialized to a single protobuf field {}",
-                        backQuote(StringRef{it->second}), backQuote(StringRef{column_name_}), quoteString(field_descriptor_.full_name()));
+                        backQuote(StringRef{it->second}),
+                        backQuote(StringRef{column_name_}),
+                        quoteString(field_descriptor_.full_name()));
                 }
 
                 used_column_indices.insert(used_column_indices.end(), column_indices_.begin(), column_indices_.end());
@@ -3254,7 +3277,7 @@ namespace
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
             {
-                if (used_column_indices_sorted.count(column_idx))
+                if (used_column_indices_sorted.contains(column_idx))
                     continue;
 
                 const auto & column_name = column_names[column_idx];
@@ -3291,7 +3314,7 @@ namespace
 
                         for (size_t j : collections::range(column_idx + 1, num_columns))
                         {
-                            if (used_column_indices_sorted.count(j))
+                            if (used_column_indices_sorted.contains(j))
                                 continue;
                             std::string_view other_suffix;
                             if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
@@ -3405,7 +3428,7 @@ namespace
                 for (int i : collections::range(message_descriptor.field_count()))
                 {
                     const auto & field_descriptor = *message_descriptor.field(i);
-                    if (field_descriptor.is_required() && !field_descriptors_in_use.count(&field_descriptor))
+                    if (field_descriptor.is_required() && !field_descriptors_in_use.contains(&field_descriptor))
                         throw Exception(
                             ErrorCodes::NO_COLUMN_SERIALIZED_TO_REQUIRED_PROTOBUF_FIELD,
                             "Field {} is required to be set",
@@ -3426,8 +3449,12 @@ namespace
             }
 
             return std::make_unique<ProtobufSerializerMessage>(
-                std::move(field_descs), parent_field_descriptor, with_length_delimiter, google_wrappers_special_treatment,
-                std::move(missing_columns_filler), reader_or_writer);
+                std::move(field_descs),
+                parent_field_descriptor,
+                with_length_delimiter,
+                google_wrappers_special_treatment,
+                std::move(missing_columns_filler),
+                reader_or_writer);
         }
 
         /// Builds a serializer for one-to-one match:
@@ -3564,9 +3591,12 @@ namespace
                     std::vector<std::unique_ptr<ProtobufSerializer>> nested_serializers;
                     for (const auto & nested_data_type : tuple_data_type.getElements())
                     {
-                        auto nested_serializer = buildFieldSerializer(column_name, nested_data_type, field_descriptor,
-                                                                      /* allow_repeat = */ false, // We do our repeating now, so for nested type we forget about the repeating.
-                                                                      google_wrappers_special_treatment);
+                        auto nested_serializer = buildFieldSerializer(
+                            column_name,
+                            nested_data_type,
+                            field_descriptor,
+                            /* allow_repeat = */ false, // We do our repeating now, so for nested type we forget about the repeating.
+                            google_wrappers_special_treatment);
                         if (!nested_serializer)
                             break;
                         nested_serializers.push_back(std::move(nested_serializer));
@@ -3604,6 +3634,9 @@ namespace
         const ProtobufReaderOrWriter reader_or_writer;
         std::function<String(size_t)> get_root_desc_function;
         std::shared_ptr<ProtobufSerializer *> root_serializer_ptr;
+
+        /// The current depth of recursion of `buildMessageSerializerImpl`.
+        size_t message_nesting_depth = 0;
     };
 
     template <typename Type>
@@ -3618,11 +3651,32 @@ namespace
         return std::make_shared<DataTypeEnum<Type>>(std::move(values));
     }
 
-    std::optional<NameAndTypePair> getNameAndDataTypeFromField(const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat = true)
+    std::optional<NameAndTypePair> getNameAndDataTypeFromField(
+        const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat);
+
+    std::optional<NameAndTypePair> getNameAndDataTypeFromFieldRecursive(
+        const google::protobuf::FieldDescriptor * field_descriptor,
+        bool skip_unsupported_fields,
+        bool allow_repeat,
+        std::unordered_set<const google::protobuf::FieldDescriptor *> & unresolved_descriptors)
     {
+        checkStackSize();
+
+        chassert(unresolved_descriptors.contains(field_descriptor));
+
+        /// `unresolved_descriptors` contains the chain of fields of nested messages leading to the current field.
+        /// It protects only from recursive types, but not from long chains of distinct messages.
+        if (unresolved_descriptors.size() > MAX_PROTOBUF_MESSAGE_NESTING_DEPTH)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Protobuf messages are nested too deeply (more than {} levels) at the field {}",
+                MAX_PROTOBUF_MESSAGE_NESTING_DEPTH,
+                quoteString(field_descriptor->full_name()));
         if (allow_repeat && field_descriptor->is_map())
         {
-            auto name_and_type = getNameAndDataTypeFromField(field_descriptor, skip_unsupported_fields, false);
+            /// We don't add the same unresolved descriptor again since we are trying to re-resolve and put in under a Tuple
+            auto name_and_type
+                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(name_and_type->type.get());
@@ -3631,7 +3685,9 @@ namespace
 
         if (allow_repeat && field_descriptor->is_repeated())
         {
-            auto name_and_type = getNameAndDataTypeFromField(field_descriptor, skip_unsupported_fields, false);
+            /// We don't add the same unresolved descriptor again since we are trying to re-resolve and put in under an Array
+            auto name_and_type
+                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
             return NameAndTypePair{name_and_type->name, std::make_shared<DataTypeArray>(name_and_type->type)};
@@ -3639,12 +3695,12 @@ namespace
 
         switch (field_descriptor->type())
         {
-            case FieldTypeId::TYPE_SFIXED32: [[fallthrough]];
-            case FieldTypeId::TYPE_SINT32: [[fallthrough]];
+            case FieldTypeId::TYPE_SFIXED32:
+            case FieldTypeId::TYPE_SINT32:
             case FieldTypeId::TYPE_INT32:
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeInt32>()};
-            case FieldTypeId::TYPE_SFIXED64: [[fallthrough]];
-            case FieldTypeId::TYPE_SINT64: [[fallthrough]];
+            case FieldTypeId::TYPE_SFIXED64:
+            case FieldTypeId::TYPE_SINT64:
             case FieldTypeId::TYPE_INT64:
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeInt64>()};
             case FieldTypeId::TYPE_BOOL:
@@ -3653,13 +3709,13 @@ namespace
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeFloat32>()};
             case FieldTypeId::TYPE_DOUBLE:
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeFloat64>()};
-            case FieldTypeId::TYPE_UINT32: [[fallthrough]];
+            case FieldTypeId::TYPE_UINT32:
             case FieldTypeId::TYPE_FIXED32:
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeUInt32>()};
-            case FieldTypeId::TYPE_UINT64: [[fallthrough]];
+            case FieldTypeId::TYPE_UINT64:
             case FieldTypeId::TYPE_FIXED64:
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeUInt64>()};
-            case FieldTypeId::TYPE_BYTES: [[fallthrough]];
+            case FieldTypeId::TYPE_BYTES:
             case FieldTypeId::TYPE_STRING:
                 return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeString>()};
             case FieldTypeId::TYPE_ENUM:
@@ -3673,22 +3729,17 @@ namespace
                 }
                 int max_abs = std::abs(enum_descriptor->value(0)->number());
                 for (int i = 1; i != enum_descriptor->value_count(); ++i)
-                {
-                    if (std::abs(enum_descriptor->value(i)->number()) > max_abs)
-                        max_abs = std::abs(enum_descriptor->value(i)->number());
-                }
+                    max_abs = std::max(std::abs(enum_descriptor->value(i)->number()), max_abs);
                 if (max_abs < 128)
                     return NameAndTypePair{field_descriptor->name(), getEnumDataType<Int8>(enum_descriptor)};
-                else if (max_abs < 32768)
+                if (max_abs < 32768)
                     return NameAndTypePair{field_descriptor->name(), getEnumDataType<Int16>(enum_descriptor)};
-                else
-                {
-                    if (skip_unsupported_fields)
-                        return std::nullopt;
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "proton supports only 8-bit and 16-bit enums");
-                }
+
+                if (skip_unsupported_fields)
+                    return std::nullopt;
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "proton supports only 8-bit and 16-bit enums");
             }
-            case FieldTypeId::TYPE_GROUP: [[fallthrough]];
+            case FieldTypeId::TYPE_GROUP:
             case FieldTypeId::TYPE_MESSAGE:
             {
                 const auto * message_descriptor = field_descriptor->message_type();
@@ -3698,35 +3749,73 @@ namespace
                         return std::nullopt;
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty messages are not supported");
                 }
-                else if (message_descriptor->field_count() == 1)
+                if (message_descriptor->field_count() == 1)
                 {
                     const auto * nested_field_descriptor = message_descriptor->field(0);
-                    auto nested_name_and_type = getNameAndDataTypeFromField(nested_field_descriptor, skip_unsupported_fields);
-                    if (!nested_name_and_type)
-                        return std::nullopt;
-                    return NameAndTypePair{field_descriptor->name() + "_" + nested_name_and_type->name, nested_name_and_type->type};
-                }
-                else
-                {
-                    DataTypes nested_types;
-                    Strings nested_names;
-                    for (int i = 0; i != message_descriptor->field_count(); ++i)
+                    if (auto p = unresolved_descriptors.emplace(nested_field_descriptor); !p.second)
                     {
-                        auto nested_name_and_type = getNameAndDataTypeFromField(message_descriptor->field(i), skip_unsupported_fields);
-                        if (!nested_name_and_type)
-                            continue;
-                        nested_types.push_back(nested_name_and_type->type);
-                        nested_names.push_back(nested_name_and_type->name);
+                        if (skip_unsupported_fields)
+                            return std::nullopt;
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "proton doesn't support type recursion ({})",
+                            nested_field_descriptor->full_name());
                     }
 
-                    if (nested_types.empty())
+                    /// Remove the descriptor on every exit, including skipping an unsupported field,
+                    /// so that `unresolved_descriptors` contains only the chain of fields leading to the current one.
+                    SCOPE_EXIT({ unresolved_descriptors.erase(nested_field_descriptor); });
+
+                    auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
+                        nested_field_descriptor, skip_unsupported_fields, true, unresolved_descriptors);
+                    if (!nested_name_and_type)
                         return std::nullopt;
-                    return NameAndTypePair{field_descriptor->name(), std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names))};
+                    return NameAndTypePair{fmt::format("{}_{}", field_descriptor->name(), nested_name_and_type->name), nested_name_and_type->type};
                 }
+
+                DataTypes nested_types;
+                Strings nested_names;
+                for (int i = 0; i != message_descriptor->field_count(); ++i)
+                {
+                    if (auto p = unresolved_descriptors.emplace(message_descriptor->field(i)); !p.second)
+                    {
+                        if (skip_unsupported_fields)
+                            continue;
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "proton doesn't support type recursion ({})",
+                            message_descriptor->field(i)->full_name());
+                    }
+                    SCOPE_EXIT({ unresolved_descriptors.erase(message_descriptor->field(i)); });
+
+                    auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
+                        message_descriptor->field(i), skip_unsupported_fields, true, unresolved_descriptors);
+                    if (!nested_name_and_type)
+                        continue;
+                    nested_types.push_back(nested_name_and_type->type);
+                    nested_names.push_back(nested_name_and_type->name);
+                }
+
+                if (nested_types.empty())
+                    return std::nullopt;
+
+                return NameAndTypePair{
+                    field_descriptor->name(),
+                    std::make_shared<DataTypeTuple>(std::move(nested_types), std::move(nested_names))
+                };
             }
         }
 
         UNREACHABLE();
+    }
+
+    std::optional<NameAndTypePair> getNameAndDataTypeFromField(
+        const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat = true)
+    {
+        /// Keep track of the fields that are pending resolution to avoid recursive types, which are unsupported
+        std::unordered_set<const google::protobuf::FieldDescriptor *> unresolved_descriptors{};
+        unresolved_descriptors.emplace(field_descriptor);
+        return getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, allow_repeat, unresolved_descriptors);
     }
 }
 
@@ -3741,9 +3830,13 @@ std::unique_ptr<ProtobufSerializer> ProtobufSerializer::create(
     ProtobufReader & reader)
 {
     return ProtobufSerializerBuilder(reader).buildMessageSerializer(
-        column_names, data_types, missing_column_indices,
+        column_names,
+        data_types,
+        missing_column_indices,
         *descriptor.message_descriptor,
-        with_length_delimiter, with_envelope, flatten_google_wrappers);
+        with_length_delimiter,
+        with_envelope,
+        flatten_google_wrappers);
 }
 
 std::unique_ptr<ProtobufSerializer> ProtobufSerializer::create(
@@ -3771,9 +3864,8 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
             schema.push_back(*name_and_type);
     }
     if (schema.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot convert Protobuf schema to ClickHouse table schema, all fields have unsupported types");
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot convert Protobuf schema to proton stream schema, all fields have unsupported types");
     return schema;
 }
-
 }
 #endif

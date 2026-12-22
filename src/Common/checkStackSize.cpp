@@ -106,8 +106,10 @@ __attribute__((__weak__)) void checkStackSize()
     /// Just check if we have eat more than a STACK_SIZE_FREE_RATIO of stack size already.
     if (stack_size > max_stack_size_allowed)
     {
+        /// The message is sent to the client, so it does not contain the addresses of the stack and the frame,
+        /// to not disclose the layout of the address space of the server.
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
-                        "Stack size too large. Stack address: {}, frame address: {}, stack size: {}, maximum stack size: {}",
-                        stack_address, frame_address, stack_size, max_stack_size);
+                        "Stack size too large. Stack size: {}, maximum stack size: {}",
+                        stack_size, max_stack_size);
     }
 }

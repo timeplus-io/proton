@@ -63,9 +63,11 @@ ColumnsDescription readSchemaFromFormat(
         {
             names_and_types = external_schema_reader->readSchema();
         }
-        catch (const DB::Exception & e)
+        catch (Exception & e)
         {
-            throw Exception(ErrorCodes::CANNOT_EXTRACT_STREAM_STRUCTURE, "Cannot extract stream structure from {} format file. Error: {}", format_name, e.message());
+            e.addMessage(
+                fmt::format("The stream structure cannot be extracted from a {} format file. You can specify the structure manually", format_name));
+            throw;
         }
     }
     else if (FormatFactory::instance().checkIfFormatHasSchemaReader(format_name))
