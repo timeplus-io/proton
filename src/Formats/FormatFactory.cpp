@@ -414,8 +414,7 @@ std::unique_ptr<ReadBuffer> FormatFactory::wrapReadBufferIfNeeded(
             parallel_read = false;
             LOG_TRACE(
                 getLogger("FormatFactory"),
-                "Failed to setup ParallelReadBuffer because of an exception:\n{}.\n"
-                "Falling back to the single-threaded buffer",
+                "Failed to setup ParallelReadBuffer because of an exception: {}. Falling back to the single-threaded buffer",
                 e.displayText());
         }
     }
@@ -430,7 +429,7 @@ std::unique_ptr<ReadBuffer> FormatFactory::wrapReadBufferIfNeeded(
 
         res = wrapInParallelReadBufferIfSupported(
             buf,
-            threadPoolCallbackRunner<void>(getIOThreadPool().get(), "ParallelRead"),
+            threadPoolCallbackRunnerUnsafe<void>(getIOThreadPool().get(), "ParallelRead"),
             max_download_threads,
             settings.max_download_buffer_size.value,
             file_size);
@@ -918,7 +917,6 @@ void FormatFactory::checkFormatName(const String & name) const
     if (it == dict.end())
         throw Exception(ErrorCodes::UNKNOWN_FORMAT, "Unknown format {}", name);
 }
-
 
 FormatFactory & FormatFactory::instance()
 {

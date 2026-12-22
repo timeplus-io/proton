@@ -45,7 +45,7 @@ namespace
             const String & dest_container_for_logging_,
             const String & dest_blob_,
             std::shared_ptr<const AzureObjectStorageSettings> settings_,
-            ThreadPoolCallbackRunner<void> schedule_,
+            ThreadPoolCallbackRunnerUnsafe<void> schedule_,
             LoggerPtr log_)
             : create_read_buffer(create_read_buffer_)
             , client(client_)
@@ -70,7 +70,7 @@ namespace
         const String & dest_container_for_logging;
         const String & dest_blob;
         std::shared_ptr<const AzureObjectStorageSettings> settings;
-        ThreadPoolCallbackRunner<void> schedule;
+        ThreadPoolCallbackRunnerUnsafe<void> schedule;
         const LoggerPtr log;
         size_t max_single_part_upload_size;
 
@@ -271,7 +271,7 @@ void copyDataToAzureBlobStorageFile(
     const String & dest_container_for_logging,
     const String & dest_blob,
     std::shared_ptr<const AzureObjectStorageSettings> settings,
-    ThreadPoolCallbackRunner<void> schedule)
+    ThreadPoolCallbackRunnerUnsafe<void> schedule)
 {
     UploadHelper helper{create_read_buffer, dest_client, offset, size, dest_container_for_logging, dest_blob, settings, schedule, getLogger("copyDataToAzureBlobStorageFile")};
     helper.performCopy();
@@ -289,7 +289,7 @@ void copyAzureBlobStorageFile(
     const String & dest_blob,
     std::shared_ptr<const AzureObjectStorageSettings> settings,
     const ReadSettings & read_settings,
-    ThreadPoolCallbackRunner<void> schedule)
+    ThreadPoolCallbackRunnerUnsafe<void> schedule)
 {
 
     if (settings->use_native_copy)

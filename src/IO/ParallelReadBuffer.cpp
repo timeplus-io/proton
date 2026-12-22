@@ -41,7 +41,7 @@ struct ParallelReadBuffer::ReadWorker
 };
 
 ParallelReadBuffer::ParallelReadBuffer(
-    SeekableReadBuffer & input_, ThreadPoolCallbackRunner<void> schedule_, size_t max_working_readers_, size_t range_step_, size_t file_size_)
+    SeekableReadBuffer & input_, ThreadPoolCallbackRunnerUnsafe<void> schedule_, size_t max_working_readers_, size_t range_step_, size_t file_size_)
     : SeekableReadBuffer(nullptr, 0)
     , max_working_readers(max_working_readers_)
     , schedule(std::move(schedule_))
@@ -96,8 +96,8 @@ off_t ParallelReadBuffer::seek(off_t offset, int whence)
     if (!working_buffer.empty() && static_cast<size_t>(offset) >= current_position - working_buffer.size() && offset < current_position)
     {
         pos = working_buffer.end() - (current_position - offset);
-        assert(pos >= working_buffer.begin());
-        assert(pos <= working_buffer.end());
+        chassert(pos >= working_buffer.begin());
+        chassert(pos <= working_buffer.end());
 
         return offset;
     }
@@ -164,7 +164,7 @@ off_t ParallelReadBuffer::getPosition()
 void ParallelReadBuffer::handleEmergencyStop()
 {
     // this can only be called from the main thread when there is an exception
-    assert(background_exception);
+    chassert(background_exception);
     std::rethrow_exception(background_exception);
 }
 
@@ -293,7 +293,7 @@ void ParallelReadBuffer::finishAndWait()
 }
 
 std::unique_ptr<ParallelReadBuffer> wrapInParallelReadBufferIfSupported(
-    ReadBuffer & buf, ThreadPoolCallbackRunner<void> schedule, size_t max_working_readers,
+    ReadBuffer & buf, ThreadPoolCallbackRunnerUnsafe<void> schedule, size_t max_working_readers,
     size_t range_step, size_t file_size)
 {
     auto * seekable = dynamic_cast<SeekableReadBuffer*>(&buf);

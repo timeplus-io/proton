@@ -40,7 +40,7 @@ CREATE VIEW 99917_final AS SELECT id, payload, plen, plen2, bucket, bucket_upper
 
 -- Seed data for the historical read below.
 INSERT INTO 99917_src (id, payload) VALUES (1, 'hello world');
-SELECT sleep(2) FORMAT Null;
+SELECT sleep(3) FORMAT Null;
 
 -- Historical mode: exercises the query_mode=="table" short-circuit inside
 -- StorageView::isStreamingQuery. Must still produce the expected projection
