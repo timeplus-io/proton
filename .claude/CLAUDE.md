@@ -23,6 +23,11 @@
 
 - For CI failure or performance-report investigation, prefer `/ci-diagnostics` and the uploaded report URLs from commit statuses over raw GitHub Actions logs.
 
+## Test pointers
+
+- Integration suites live under `tests/integration/<suite>/`; each suite's `README.md` documents its local environment setup (commonly Docker Compose + host `pytest`) and run commands.
+  Read the suite README and run the relevant integration tests when implementing a feature or fixing a bug in that area.
+
 ## Skill routing
 
 | Task | Skill |

@@ -215,20 +215,38 @@ CREATE EXTERNAL STREAM algolia_sink (
 
 ## Iceberg external stream
 
-Read from and write to Apache Iceberg tables via REST Catalog (AWS Glue, Gravitino, S3 Tables).
+Read from and write to Apache Iceberg tables via an Iceberg database backed by
+a REST Catalog (AWS Glue, Gravitino, S3 Tables, local REST fixture).
 
 ```sql
-CREATE EXTERNAL STREAM iceberg_sink (
+-- 1. Create a Proton database backed by the REST catalog.
+--    The database name must match an existing catalog namespace.
+CREATE DATABASE iceberg_db
+ENGINE = Iceberg('http://catalog-host:8181')
+SETTINGS
+    warehouse = 's3://my-bucket/warehouse',
+    use_environment_credentials = 0,
+    credential = 'access-key:secret-key',
+    storage_endpoint = 's3://my-bucket/warehouse';
+
+-- 2. Create (or attach to) an external stream/table in that database.
+CREATE EXTERNAL STREAM iceberg_db.events (
     id int64,
     name string,
     ts datetime64(3)
 ) SETTINGS
     type = 'iceberg',
-    rest_catalog_url = 'https://glue.us-east-1.amazonaws.com/iceberg',
-    warehouse = 's3://my-bucket/warehouse',
-    database = 'my_db',
-    table = 'my_table';
+    iceberg_storage_endpoint = 's3://my-bucket/warehouse',
+    access_key_id = 'access-key',
+    secret_access_key = 'secret-key',
+    region = 'us-east-1',
+    use_environment_credentials = false;
 ```
+
+Read/sink integration tests and runnable fixture setup live in
+`tests/integration/test_iceberg/` (`test_read.py` for read/REST behavior and
+`test_sink.py` for writes/manifest round-trips); see its `README.md` for the
+local Docker Compose + pytest workflow.
 
 ---
 

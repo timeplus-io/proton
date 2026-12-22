@@ -48,6 +48,7 @@ cd build && ninja                # incremental rebuild
 | C++ data structures / algorithms | `./run-unit-tests.sh <SuiteName>` |
 | SQL parsing / planner / execution | `./run-sql-tests.sh <test_id>` |
 | Streaming end-to-end behaviour | `./run-smoke-tests.sh -s <suite>` |
+| Integration suite (services + Docker Compose) | Follow the suite README under `tests/integration/` — see [references/integration-testing.md](references/integration-testing.md) |
 | Unsure | `./run-all-tests.sh --skip-smoke` then add smoke if behaviour changed |
 
 ### Individual scripts
@@ -82,6 +83,21 @@ All scripts auto-manage server lifecycle and accept `--help`.
 | C++ logic / data structures | gtest case in `src/` | [references/unit-testing.md](references/unit-testing.md) |
 | SQL behavior / streaming semantics | stateless `.sql` + `.reference` | [references/sql-testing.md](references/sql-testing.md) |
 | End-to-end streaming scenario | smoke YAML case | [references/smoke-testing.md](references/smoke-testing.md) |
+| Integration test (services + pytest) | pytest suite in `tests/integration/<area>/` | [references/integration-testing.md](references/integration-testing.md) |
+
+### Integration tests
+
+Integration suites live under `tests/integration/<suite>/`. Read that suite's `README.md` first: it defines required Python/Java dependencies, service containers, environment variables, port mappings, pytest commands, cleanup, and which tests are expected to pass/fail/skip.
+
+Common workflow for Docker Compose-backed suites:
+
+1. Start the dependency environment once from the suite directory (`docker compose up -d` or as documented).
+2. Start the local compiled Proton binary if the suite expects one (use the suite's documented start script/binary path; prefer `build/programs/stripped/bin/proton`), and restart it after rebuilding.
+3. Run the suite (or selected files/tests) with host-side `pytest` using the environment variables documented by that suite.
+4. Keep shared services/local server running across targeted runs; stop/reset them per the suite README when finished.
+5. Before using integration results as fix evidence, confirm the running server/image/binary contains your worktree changes, not a prebuilt artifact.
+
+See [references/integration-testing.md](references/integration-testing.md) for the common workflow, worktree-change caveats, and guidance for adding a new integration suite.
 
 ---
 
@@ -126,5 +142,6 @@ tail -f ./tmp_data_<tcp>/data/var/log/proton-server/proton-server.err.log
 | Unit tests: options, writing gtest cases | [references/unit-testing.md](references/unit-testing.md) |
 | SQL tests: run, write, streaming patterns | [references/sql-testing.md](references/sql-testing.md) |
 | Smoke tests: probe setup, options, writing YAML cases | [references/smoke-testing.md](references/smoke-testing.md) |
+| Integration tests: suite README workflow, Compose + pytest, worktree artifact caveat | [references/integration-testing.md](references/integration-testing.md) |
 | Materialized view testing | [references/mv-testing.md](references/mv-testing.md) |
 | JOIN testing patterns | [references/join-testing.md](references/join-testing.md) |

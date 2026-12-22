@@ -2,7 +2,11 @@ import os
 import subprocess as sp
 import tempfile
 import logging
-from threading import Timer
+from threading import Lock, Timer
+
+# One stack trace dump per server per test.
+_dumped_stacktraces = set()
+_dumped_stacktraces_lock = Lock()
 
 
 class Client:
@@ -79,6 +83,43 @@ class Client:
             command += ['--query_id', query_id]
 
         return CommandRequest(command, stdin, timeout, ignore_error)
+
+    def stacktraces_on_timeout_decorator(func):
+        def wrap(self, *args, **kwargs):
+            try:
+                return func(self, *args, **kwargs)
+            except (sp.TimeoutExpired, QueryTimeoutExceedException):
+                self.dump_stacktraces(kwargs.get("host"))
+                raise
+
+        return wrap
+
+    def dump_stacktraces(self, host=None):
+        host = self.host if host is None else host
+        current_test = os.environ.get("PYTEST_CURRENT_TEST", "")
+        key = (current_test.rsplit(" ", 1)[0], host, self.port)
+        with _dumped_stacktraces_lock:
+            if key in _dumped_stacktraces:
+                return
+            _dumped_stacktraces.add(key)
+        try:
+            _, stderr = self.get_query_request(
+                "INSERT INTO TABLE FUNCTION file('stacktraces_on_timeout.txt', 'TSVRaw', 'test String, tn String, tid UInt64, qid String, st String') "
+                "SELECT getSetting('log_comment'), thread_name, thread_id, query_id, arrayStringConcat(arrayMap(x -> demangle(addressToSymbol(x)), trace), '\n') AS res FROM system.stack_trace "
+                "SETTINGS allow_introspection_functions=1",
+                settings={"log_comment": current_test},
+                host=host,
+                timeout=60,
+            ).get_answer_and_error()
+        except Exception as e:
+            stderr = repr(e)
+        if stderr:
+            logging.warning("Cannot dump the stack traces of %s: %s", host, stderr)
+        else:
+            logging.info(
+                "Dumped the stack traces of %s into user_files/stacktraces_on_timeout.txt",
+                host,
+            )
 
     @stacktraces_on_timeout_decorator
     def query_and_get_error(

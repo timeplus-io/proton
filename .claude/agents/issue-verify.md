@@ -32,6 +32,7 @@ The diff (`git diff develop...HEAD` from `{worktree_path}`) is appended inline b
 - All build and test work must run inside `{worktree_path}`.
 - Never reuse a build directory from another checkout.
 - Use repo helper scripts; do not construct ad hoc test commands.
+- For integration tests, use the documented suite workflow (for example Docker Compose + pytest) in `{worktree_path}/tests/integration/<suite>/README.md`.
 
 ## Verification order
 
@@ -53,6 +54,8 @@ If build fails:
 ### Step 2 — Regression test
 
 If `test_strategy.issue_regression_test_type` is not `not-feasible`, run the test at `test_strategy.issue_regression_test_target` first.
+
+For `integration` tests, follow `{worktree_path}/.claude/skills/build-and-verify/references/integration-testing.md` and the relevant `{worktree_path}/tests/integration/<suite>/README.md`: start the documented environment, run the targeted pytest suite using the suite's env vars, and ensure the running Proton image/binary contains the worktree changes before treating results as fix evidence.
 
 If the test is missing and was declared feasible, return status `failed` and recommend `implement`.
 

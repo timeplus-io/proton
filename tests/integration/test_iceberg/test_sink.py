@@ -7,6 +7,9 @@ Tests:
   3. Multiple batches — sequential INSERTs produce correct total row count.
   4. Conflict retry — a 409 injected by a proxy triggers the retry path and
      the commit eventually succeeds.
+  5. Manifest length — manifest list entries match the manifest object size (#1270).
+  6. Manifest list header — snapshot id, sequence number and parent snapshot
+     match the committed snapshot (#1270).
 """
 
 import logging
@@ -20,11 +23,29 @@ import urllib.request
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.config_cluster import minio_access_key, minio_secret_key
+from helpers.iceberg import (
+    ICEBERG_WAREHOUSE,
+    ExternalIcebergCluster,
+    current_snapshot,
+    get_table_info,
+    header_int,
+    is_external_iceberg_env,
+    manifest_list_entries,
+    proton_catalog_url,
+    split_s3_uri,
+)
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 ICEBERG_NAMESPACE = "iceberg_test"
 ICEBERG_TABLE = "sink_test"
+
+# Remove these skips when implementing the #1270 fix.
+_SKIP_1270 = (
+    "Skipped until #1270 is fixed: Iceberg sink manifest list metadata "
+    "is not correct yet"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -34,6 +55,12 @@ ICEBERG_TABLE = "sink_test"
 
 @pytest.fixture(scope="module")
 def started_cluster():
+    if is_external_iceberg_env():
+        cluster = ExternalIcebergCluster()
+        cluster.wait_until_ready()
+        yield cluster
+        return
+
     try:
         cluster = ClickHouseCluster(__file__)
         cluster.add_instance(
@@ -80,7 +107,13 @@ def _catalog_url(cluster):
     return f"http://{cluster.iceberg_rest_ip}:{cluster.iceberg_rest_port}"
 
 
-def _setup_iceberg_db(node, catalog_url, namespace, real_catalog_url=None):
+def _setup_iceberg_db(
+    node,
+    catalog_url,
+    namespace,
+    real_catalog_url=None,
+    apply_catalog_override=True,
+):
     # Create namespace via the real catalog URL (reachable from macOS host).
     # Falls back to catalog_url when not specified.
     import json
@@ -97,16 +130,19 @@ def _setup_iceberg_db(node, catalog_url, namespace, real_catalog_url=None):
         if e.code != 409:  # 409 = already exists, that's fine
             raise
 
+    proton_url = (
+        proton_catalog_url(catalog_url) if apply_catalog_override else catalog_url
+    )
     node.query(f"DROP DATABASE IF EXISTS {namespace} SYNC")
     node.query(
         f"""
         CREATE DATABASE {namespace}
-        ENGINE = Iceberg('{catalog_url}')
+        ENGINE = Iceberg('{proton_url}')
         SETTINGS
-            warehouse = 's3://root/iceberg',
+            warehouse = '{ICEBERG_WAREHOUSE}',
             use_environment_credentials = 0,
-            credential = 'minio:minio123',
-            storage_endpoint = 's3://root/iceberg'
+            credential = '{minio_access_key}:{minio_secret_key}',
+            storage_endpoint = '{ICEBERG_WAREHOUSE}'
         """
     )
 
@@ -119,9 +155,9 @@ def _setup_external_stream(node, table):
         (id int64, value string)
         SETTINGS
             type = 'iceberg',
-            iceberg_storage_endpoint = 's3://root/iceberg',
-            access_key_id = 'minio',
-            secret_access_key = 'minio123',
+            iceberg_storage_endpoint = '{ICEBERG_WAREHOUSE}',
+            access_key_id = '{minio_access_key}',
+            secret_access_key = '{minio_secret_key}',
             region = 'us-east-1',
             use_environment_credentials = false
         """
@@ -130,9 +166,21 @@ def _setup_external_stream(node, table):
 
 def _get_docker_host_ip(node):
     """Return the hostname/IP reachable from inside the container that leads to the host."""
-    # host.docker.internal is set by OrbStack and Docker Desktop on Mac/Windows
+    external_alias = getattr(node, "external_host_alias", None)
+    if external_alias:
+        return external_alias
+
+    # host.docker.internal is set by OrbStack and Docker Desktop on Mac/Windows.
+    # Prefer its IPv4 address: getent hosts may return an IPv6 ULA first, which
+    # cannot be embedded in a URL without brackets.
     result = node.exec_in_container(
-        ["bash", "-c", "getent hosts host.docker.internal 2>/dev/null | awk '{print $1}' || ip route show default | awk '/default/ {print $3}'"]
+        [
+            "bash",
+            "-c",
+            "host_ip=$(getent ahostsv4 host.docker.internal 2>/dev/null | awk 'NR==1 {print $1}'); "
+            '[ -n "$host_ip" ] || host_ip=$(ip -4 route show default | awk \'/default/ {print $3}\'); '
+            'echo "$host_ip"',
+        ]
     )
     return result.strip()
 
@@ -176,6 +224,9 @@ class _ConflictProxy:
 
             def do_GET(self):
                 self._forward("GET", b"")
+
+            def do_DELETE(self):
+                self._forward("DELETE", b"")
 
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", 0))
@@ -337,8 +388,15 @@ def test_iceberg_sink_conflict_retry(started_cluster):
         proxy_catalog_url = f"http://{host_ip}:{proxy.port}"
 
         # Point Proton at the proxy instead of the real catalog.
+        # The proxy URL must not be rewritten by ICEBERG_TEST_PROTON_CATALOG_URL.
         # Use fast retry so the test doesn't wait 10 s.
-        _setup_iceberg_db(node, proxy_catalog_url, ICEBERG_NAMESPACE, real_catalog_url=real_catalog_url)
+        _setup_iceberg_db(
+            node,
+            proxy_catalog_url,
+            ICEBERG_NAMESPACE,
+            real_catalog_url=real_catalog_url,
+            apply_catalog_override=False,
+        )
         _setup_external_stream(node, table)
 
         node.query(
@@ -359,10 +417,84 @@ def test_iceberg_sink_conflict_retry(started_cluster):
         )
         assert "42" in result and "after_conflict" in result
 
-        # Proxy must have seen exactly one injected 409.
-        assert proxy._conflicts.get(table, 0) == 0, (
+        # Proxy must have seen a commit for the table and injected the 409.
+        assert table in proxy._conflicts, (
+            "Proxy never received a commit request for the table — "
+            "Proton did not use the conflict proxy"
+        )
+        assert proxy._conflicts[table] == 0, (
             "Proxy did not consume all injected conflicts — "
             "retry may not have been triggered"
         )
     finally:
         proxy.stop()
+
+
+@pytest.mark.skip(reason=_SKIP_1270)
+def test_iceberg_sink_manifest_length_matches_manifest_object(started_cluster):
+    """manifest_length must be the size of the manifest file, not the data file (#1270)."""
+    node = started_cluster.instances["node1"]
+    catalog_url = _catalog_url(started_cluster)
+    table = ICEBERG_TABLE + "_manifest_length"
+
+    _setup_iceberg_db(node, catalog_url, ICEBERG_NAMESPACE)
+    _setup_external_stream(node, table)
+
+    node.query(
+        f"INSERT INTO iceberg_test.{table}(id, value) VALUES (1, 'one'), (2, 'two')"
+    )
+
+    table_info = get_table_info(catalog_url, ICEBERG_NAMESPACE, table)
+    entries, _, _ = manifest_list_entries(started_cluster.minio_client, table_info)
+    assert entries, "Expected at least one manifest in the manifest list"
+
+    for entry in entries:
+        bucket, key = split_s3_uri(entry["manifest_path"])
+        actual_size = started_cluster.minio_client.stat_object(bucket, key).size
+        assert entry["manifest_length"] == actual_size, (
+            f"Manifest list declares manifest_length={entry['manifest_length']} "
+            f"for {entry['manifest_path']}, but the manifest object is {actual_size} bytes"
+        )
+
+
+@pytest.mark.skip(reason=_SKIP_1270)
+def test_iceberg_sink_manifest_list_header_metadata(started_cluster):
+    """Manifest list header must describe the snapshot being committed (#1270)."""
+    node = started_cluster.instances["node1"]
+    catalog_url = _catalog_url(started_cluster)
+    table = ICEBERG_TABLE + "_manifest_list_header"
+
+    _setup_iceberg_db(node, catalog_url, ICEBERG_NAMESPACE)
+    _setup_external_stream(node, table)
+
+    node.query(f"INSERT INTO iceberg_test.{table}(id, value) VALUES (1, 'first')")
+    first_info = get_table_info(catalog_url, ICEBERG_NAMESPACE, table)
+    first_snapshot = current_snapshot(first_info)
+    first_snapshot_id = first_snapshot["snapshot-id"]
+    _, first_header, _ = manifest_list_entries(
+        started_cluster.minio_client, first_info
+    )
+    assert header_int(first_header, "snapshot-id") == first_snapshot_id
+    assert header_int(first_header, "sequence-number") == first_snapshot[
+        "sequence-number"
+    ]
+    # A first commit has no parent snapshot; accept the common 0 sentinel too.
+    assert header_int(first_header, "parent-snapshot-id") in (None, 0)
+
+    node.query(f"INSERT INTO iceberg_test.{table}(id, value) VALUES (2, 'second')")
+    second_info = get_table_info(catalog_url, ICEBERG_NAMESPACE, table)
+    second_snapshot = current_snapshot(second_info)
+    second_snapshot_id = second_snapshot["snapshot-id"]
+    _, second_header, _ = manifest_list_entries(
+        started_cluster.minio_client, second_info
+    )
+    assert second_snapshot_id != first_snapshot_id
+    assert header_int(second_header, "snapshot-id") == second_snapshot_id, (
+        "Manifest list header snapshot-id is stale; it must match the committed snapshot"
+    )
+    assert header_int(second_header, "sequence-number") == second_snapshot[
+        "sequence-number"
+    ], "Manifest list header sequence-number must match the committed snapshot"
+    assert header_int(second_header, "parent-snapshot-id") == first_snapshot_id, (
+        "Manifest list header parent-snapshot-id must reference the previous snapshot"
+    )

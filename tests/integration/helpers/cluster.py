@@ -355,6 +355,7 @@ class ClickHouseCluster:
         self.env_variables = {}
         self.env_variables["TSAN_OPTIONS"] = "second_deadlock_stack=1"
         self.env_variables["CLICKHOUSE_WATCHDOG_ENABLE"] = "0"
+        self.env_variables["PROTON_WATCHDOG_ENABLE"] = "0"
         self.env_variables["CLICKHOUSE_NATS_TLS_SECURE"] = "0"
         self.env_variables["SPARK_PATH"] = os.environ.get("SPARK_HOME")
         self.up_called = False

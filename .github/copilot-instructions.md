@@ -32,3 +32,7 @@ Keep this compatibility file aligned with `.claude/CLAUDE.md` when the shared ru
 - Use `.claude/skills/ci-diagnostics/SKILL.md` for CI and perf-report diagnosis
 
 If a task involves a GitHub issue number, bug report, or feature request and needs issue triage, bounded implementation, targeted verification, gate review, or end-to-end issue delivery, use the `issue-workflow` agent in `.claude/agents/issue-workflow.md`. Unless the user explicitly opts out, continue through local commit and draft PR creation.
+
+## Test pointers
+
+Integration suites live under `tests/integration/<suite>/`. Each suite's `README.md` documents its local environment setup (commonly Docker Compose + host `pytest`) and run commands. Read the suite README and run the relevant integration tests when implementing a feature or fixing a bug in that area.

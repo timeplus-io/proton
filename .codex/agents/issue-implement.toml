@@ -42,6 +42,7 @@ For local testing conventions, read the relevant repo guide only when needed:
 - unit: `{worktree_path}/.claude/skills/build-and-verify/references/unit-testing.md`
 - sql: `{worktree_path}/.claude/skills/build-and-verify/references/sql-testing.md`
 - smoke: `{worktree_path}/.claude/skills/build-and-verify/references/smoke-testing.md`
+- integration: `{worktree_path}/.claude/skills/build-and-verify/references/integration-testing.md` and the relevant `{worktree_path}/tests/integration/<suite>/README.md`; add or extend the targeted suite's pytest case.
 
 ## Workflow
 

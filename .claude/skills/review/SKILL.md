@@ -94,6 +94,8 @@ For behavior changes, look for the smallest set that proves safety and the issue
 - Negative/error-path test
 - Recovery or restart test when state/checkpointing is involved
 - Streaming SQL regression test for user-visible semantics
+- For changes covered by integration suites, check `tests/integration/<area>/`;
+  each suite's `README.md` documents its environment setup and test commands
 
 ## Output format
 
