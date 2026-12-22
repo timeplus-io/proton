@@ -1,12 +1,10 @@
 #include <Formats/FormatFactory.h>
 
-#include <algorithm>
-#include <fcntl.h>
 #include <unistd.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
-#include <IO/IOThreadPool.h>
+#include <IO/SharedThreadPools.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
@@ -431,15 +429,21 @@ std::unique_ptr<ReadBuffer> FormatFactory::wrapReadBufferIfNeeded(
             settings.max_download_buffer_size.value);
 
         res = wrapInParallelReadBufferIfSupported(
-            buf, threadPoolCallbackRunner<void>(IOThreadPool::get(), "ParallelRead"),
-            max_download_threads, settings.max_download_buffer_size.value, file_size);
+            buf,
+            threadPoolCallbackRunner<void>(getIOThreadPool().get(), "ParallelRead"),
+            max_download_threads,
+            settings.max_download_buffer_size.value,
+            file_size);
     }
 
     if (compression != CompressionMethod::None)
     {
         if (!res)
             res = wrapReadBufferReference(buf);
-        res = wrapReadBufferWithCompressionMethod(std::move(res), compression, static_cast<int>(settings.zstd_window_log_max));
+        res = wrapReadBufferWithCompressionMethod(
+            std::move(res),
+            compression,
+            static_cast<int>(settings.zstd_window_log_max));
     }
 
     return res;

@@ -1,4 +1,4 @@
-﻿#include <Server/HTTPHandler.h>
+#include <Server/HTTPHandler.h>
 
 #include <Access/Credentials.h>
 #include <Compression/CompressedReadBuffer.h>

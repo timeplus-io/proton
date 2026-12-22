@@ -4,7 +4,7 @@
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <IO/IOThreadPool.h>
+#include <IO/SharedThreadPools.h>
 #include <IO/ParallelReadBuffer.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Common/LRUCache.h>
@@ -966,7 +966,7 @@ public:
                     s3_configuration.request_settings,
                     std::move(blob_log),
                     std::nullopt,
-                    threadPoolCallbackRunner<void>(IOThreadPool::get(), "S3ParallelWrite"),
+                    threadPoolCallbackRunner<void>(getIOThreadPool().get(), "S3ParallelWrite"),
                     context->getWriteSettings()),
                 compression_method,
                 3);

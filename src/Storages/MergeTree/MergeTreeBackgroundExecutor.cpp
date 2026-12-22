@@ -2,9 +2,11 @@
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 
 #include <algorithm>
+#include <optional>
 
 #include <Common/ThreadPool.h>
 #include <Common/CurrentThread.h>
+#include <Common/LockGuardWithStopWatch.h>
 #include <Common/logger_useful.h>
 #include <Common/noexcept_scope.h>
 #include <Common/setThreadName.h>
@@ -26,7 +28,14 @@ extern const int INVALID_CONFIG_PARAMETER;
 
 template <class Queue>
 MergeTreeBackgroundExecutor<Queue>::MergeTreeBackgroundExecutor(
-    String name_, size_t threads_count_, size_t max_tasks_count_, CurrentMetrics::Metric metric_)
+    String name_,
+    size_t threads_count_,
+    size_t max_tasks_count_,
+    CurrentMetrics::Metric metric_,
+    ProfileEvents::Event execute_profile_event_,
+    ProfileEvents::Event cancel_profile_event_,
+    ProfileEvents::Event reset_profile_event_,
+    ProfileEvents::Event wait_profile_event_)
     : name(name_)
     , threads_count(threads_count_)
     , max_tasks_count(max_tasks_count_)
@@ -35,6 +44,11 @@ MergeTreeBackgroundExecutor<Queue>::MergeTreeBackgroundExecutor(
 {
     if (max_tasks_count == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Task count for MergeTreeBackgroundExecutor must not be zero");
+
+    task_events.execute_ms = execute_profile_event_;
+    task_events.cancel_ms = cancel_profile_event_;
+    task_events.reset_ms = reset_profile_event_;
+    task_events.wait_ms = wait_profile_event_;
 
     pending.setCapacity(max_tasks_count);
     active.set_capacity(max_tasks_count);
@@ -57,7 +71,7 @@ template <class Queue>
 void MergeTreeBackgroundExecutor<Queue>::wait()
 {
     {
-        std::lock_guard lock(mutex);
+        LockGuardWithStopWatch lock(mutex, log, __PRETTY_FUNCTION__);
         shutdown = true;
         has_tasks.notify_all();
     }
@@ -69,7 +83,7 @@ void MergeTreeBackgroundExecutor<Queue>::wait()
 template <class Queue>
 bool MergeTreeBackgroundExecutor<Queue>::trySchedule(ExecutableTaskPtr task)
 {
-    std::lock_guard lock(mutex);
+    LockGuardWithStopWatch lock(mutex, log, __PRETTY_FUNCTION__);
 
     if (shutdown)
         return false;
@@ -78,13 +92,13 @@ bool MergeTreeBackgroundExecutor<Queue>::trySchedule(ExecutableTaskPtr task)
     if (value.load() >= static_cast<int64_t>(max_tasks_count))
         return false;
 
-    pending.push(std::make_shared<TaskRuntimeData>(std::move(task), metric));
+    pending.push(std::make_shared<TaskRuntimeData>(std::move(task), metric, task_events));
 
     has_tasks.notify_one();
     return true;
 }
 
-void printExceptionWithRespectToAbort(LoggerPtr log)
+static void printExceptionWithRespectToAbort(LoggerPtr log, const String & query_id)
 {
     std::exception_ptr ex = std::current_exception();
 
@@ -103,18 +117,18 @@ void printExceptionWithRespectToAbort(LoggerPtr log)
     {
         NOEXCEPT_SCOPE({
             ALLOW_ALLOCATIONS_IN_SCOPE;
-            /// Cancelled merging parts is not an error - log as info.
+            /// Cancelled merging parts is not an error - log normally.
             if (e.code() == ErrorCodes::ABORTED)
-                LOG_INFO(log, getExceptionMessageAndPattern(e, /* with_stacktrace */ false));
+                LOG_DEBUG(log, getExceptionMessageAndPattern(e, /* with_stacktrace */ false));
             else
-                tryLogCurrentException(__PRETTY_FUNCTION__);
+                tryLogCurrentException(log, "Exception while executing background task {" + query_id + "}");
         });
     }
     catch (...)
     {
         NOEXCEPT_SCOPE({
             ALLOW_ALLOCATIONS_IN_SCOPE;
-            tryLogCurrentException(__PRETTY_FUNCTION__);
+            tryLogCurrentException(log, "Exception while executing background task {" + query_id + "}");
         });
     }
 }
@@ -122,25 +136,37 @@ void printExceptionWithRespectToAbort(LoggerPtr log)
 template <class Queue>
 void MergeTreeBackgroundExecutor<Queue>::removeTasksCorrespondingToStorage(StorageID id)
 {
+    std::vector<TaskRuntimeDataPtr> tasks_to_cancel;
     std::vector<TaskRuntimeDataPtr> tasks_to_wait;
     {
-        std::lock_guard lock(mutex);
+        LockGuardWithStopWatch lock(mutex, log, __PRETTY_FUNCTION__);
 
         /// Erase storage related tasks from pending and select active tasks to wait for
-        pending.cancelAndRemove(id);
+        tasks_to_cancel = pending.removeTasks(id);
 
-        /// Copy items to wait for their completion
-        std::copy_if(active.begin(), active.end(), std::back_inserter(tasks_to_wait),
-            [&] (auto item) -> bool { return item->task->getStorageID() == id; });
+        tasks_to_wait.reserve(active.size());
+        for (auto & item : active)
+        {
+            /// Use cached storage_id because task may be null during destruction
+            /// (resetTask already called but item still in active queue).
+            if (item->storage_id == id)
+            {
+                item->is_currently_deleting = true;
+                tasks_to_wait.push_back(item);
+            }
+        }
+    }
 
-        for (auto & item : tasks_to_wait)
-            item->is_currently_deleting = true;
+    for (auto & item : tasks_to_cancel)
+    {
+        item->cancel();
+        item.reset();
     }
 
     /// Wait for each task to be executed
     for (auto & item : tasks_to_wait)
     {
-        item->is_done.wait();
+        item->wait();
         item.reset();
     }
 }
@@ -153,84 +179,113 @@ void MergeTreeBackgroundExecutor<Queue>::routine(TaskRuntimeDataPtr item)
 
     /// All operations with queues are considered no to do any allocations
 
-    auto erase_from_active = [this](TaskRuntimeDataPtr & item_)
-                                 TSA_REQUIRES(mutex) { active.erase(std::remove(active.begin(), active.end(), item_), active.end()); };
-
-    auto release_task = [] (TaskRuntimeDataPtr && item_) TSA_REQUIRES(mutex)
+    auto erase_from_active = [this](TaskRuntimeDataPtr & item_) TSA_REQUIRES(mutex)
     {
-        /// We have to call reset() under a lock, otherwise a race is possible.
-        /// Imagine, that task is finally completed (last execution returned false),
-        /// we removed the task from both queues, but still have pointer.
-        /// The thread that shutdowns storage will scan queues in order to find some tasks to wait for, but will find nothing.
-        /// So, the destructor of a task and the destructor of a storage will be executed concurrently.
+        active.erase(std::remove(active.begin(), active.end(), item_), active.end());
+    };
+
+    /// Destroy the task and clean up.
+    /// The item stays in `active` during resetTask so that removeTasksCorrespondingToStorage
+    /// can discover it (via cached storage_id) and wait for is_done.
+    /// Must be called WITHOUT holding the mutex.
+    auto release_task = [this, &erase_from_active] (TaskRuntimeDataPtr && item_) TSA_NO_THREAD_SAFETY_ANALYSIS
+    {
+        std::optional<String> captured_storage_id;
+        std::optional<String> captured_query_id;
+
+        Stopwatch destruction_watch;
+
+        /// Slow part: destroy the task outside the lock.
         NOEXCEPT_SCOPE({
             ALLOW_ALLOCATIONS_IN_SCOPE;
-            item_->task.reset();
+            captured_storage_id = item_->storage_id.getNameForLogs();
+            if (item_->task)
+                captured_query_id = item_->task->getQueryId();
+            item_->resetTask();
         });
+
+#if defined(SANITIZER) || !defined(NDEBUG)
+        static constexpr auto THRESHOLD_MILLISECONDS = 10 * 1000ULL;
+#else
+        static constexpr auto THRESHOLD_MILLISECONDS = 1000ULL;
+#endif
+        UInt64 elapsed_ms = destruction_watch.elapsedMilliseconds();
+        NOEXCEPT_SCOPE({
+            ALLOW_ALLOCATIONS_IN_SCOPE;
+
+            if (elapsed_ms > THRESHOLD_MILLISECONDS)
+            {
+                LOG_WARNING(log,
+                    "Destroying background task took {} milliseconds, executor={}, storage={}, query_id={}",
+                    elapsed_ms,
+                    name,
+                    captured_storage_id.value_or("unknown"),
+                    captured_query_id.value_or("unknown"));
+            }
+        });
+
+        /// Fast part: clean up under the lock.
+        LockGuardWithStopWatch lock(mutex, log, __PRETTY_FUNCTION__);
+        erase_from_active(item_);
+        has_tasks.notify_one();
         item_->is_done.set();
         item_.reset();
     };
 
-    auto restart_task = [this, &erase_from_active, &release_task] (TaskRuntimeDataPtr && item_)
+    /// No TSA because LockGuardWithStopWatch wraps mutex locking and is not understood by TSA
+    auto restart_task = [this, &erase_from_active, &release_task] (TaskRuntimeDataPtr && item_) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
-        std::lock_guard guard(mutex);
-        erase_from_active(item_);
-
-        if (item_->is_currently_deleting)
         {
-            {
-                ALLOW_ALLOCATIONS_IN_SCOPE;
-                item_->task->cancel();
-            }
+            LockGuardWithStopWatch lock(mutex, log, __PRETTY_FUNCTION__);
 
-            release_task(std::move(item_));
-            return;
+            if (!item_->is_currently_deleting)
+            {
+                erase_from_active(item_);
+                /// After the `guard` destruction `item` has to be in moved from state
+                /// Not to own the object it points to.
+                /// Otherwise the destruction of the task won't be ordered with the destruction of the
+                /// storage.
+                pending.push(std::move(item_));
+                has_tasks.notify_one();
+                return;
+            }
         }
-        /// After the `guard` destruction `item` has to be in moved from state
-        /// Not to own the object it points to.
-        /// Otherwise the destruction of the task won't be ordered with the destruction of the
-        /// storage.
-        pending.push(std::move(item_));
-        has_tasks.notify_one();
+
+        /// No lock here. The storage is being deleted, do the heavy work outside the lock.
+        /// removeTasksCorrespondingToStorage has already found this item and is waiting on is_done,
+        /// so the storage won't be destroyed until we signal completion below.
+        {
+            ALLOW_ALLOCATIONS_IN_SCOPE;
+            item_->cancel();
+        }
+        /// release_task handles destruction outside the lock, then cleanup under the lock.
+        release_task(std::move(item_));
     };
 
-    auto complete_task = [this, &erase_from_active, &release_task](TaskRuntimeDataPtr && item_)
+    String query_id;
+
+    auto complete_task = [this, &release_task] (TaskRuntimeDataPtr && item_)
     {
-        std::lock_guard guard(mutex);
-
-        erase_from_active(item_);
-        has_tasks.notify_one();
-
-        try
+        /// Run onCompleted outside the lock — it can be slow (especially under sanitizers)
+        /// and holding the mutex here was the root cause of lock-contention warnings.
+        /// The item stays in `active` during onCompleted, so removeTasksCorrespondingToStorage
+        /// can still find it and wait on is_done.
         {
+            Stopwatch watch_on_completed;
             ALLOW_ALLOCATIONS_IN_SCOPE;
             /// In a situation of a lack of memory this method can throw an exception,
             /// because it may interact somehow with BackgroundSchedulePool, which may allocate memory
             /// But it is rather safe, because we have try...catch block here, and another one in ThreadPool.
             item_->task->onCompleted();
-        }
-        catch (...)
-        {
-            printExceptionWithRespectToAbort(log);
-            ALLOW_ALLOCATIONS_IN_SCOPE;
-            item_->task->cancel();
-        }
 
-        release_task(std::move(item_));
-    };
-    
-    auto cancel_task = [this, &erase_from_active, &release_task] (TaskRuntimeDataPtr && item_)
-    {
-        std::lock_guard guard(mutex);
-
-        erase_from_active(item_);
-        has_tasks.notify_one();
-
-        {
-            ALLOW_ALLOCATIONS_IN_SCOPE;
-            item_->task->cancel();
+            if (watch_on_completed.elapsedMilliseconds() > 1000)
+            {
+                LOG_WARNING(log, "Execution of callback onCompleted took {} ms in [{}], Stack trace (when copying this message, always include the lines below):\n{}",
+                    watch_on_completed.elapsedMilliseconds(), __PRETTY_FUNCTION__, StackTrace().toString());
+            }
         }
 
+        /// release_task handles destruction outside the lock, then cleanup under the lock.
         release_task(std::move(item_));
     };
 
@@ -239,20 +294,37 @@ void MergeTreeBackgroundExecutor<Queue>::routine(TaskRuntimeDataPtr item)
     try
     {
         ALLOW_ALLOCATIONS_IN_SCOPE;
-        need_execute_again = item->task->executeStep();
+        query_id = item->task->getQueryId();
+        need_execute_again = item->executeStep();
+
+        if (!need_execute_again)
+        {
+            complete_task(std::move(item));
+            return;
+        }
     }
     catch (...)
     {
-        printExceptionWithRespectToAbort(log);
-        /// Release the task with exception context.
-        /// An exception context is needed to proper delete write buffers without finalization
-        cancel_task(std::move(item));
-        return;
-    }
+        /// Function __cxa_allocate_dependent_exception in
+        /// libcxxabi/src/cxa_exception.cpp calls malloc.
+        ALLOW_ALLOCATIONS_IN_SCOPE;
+        if (item->task->printExecutionException())
+            printExceptionWithRespectToAbort(log, query_id);
 
-    if (!need_execute_again)
-    {
-        complete_task(std::move(item));
+        try
+        {
+            ALLOW_ALLOCATIONS_IN_SCOPE;
+            item->cancel();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+
+        /// Release the task with exception context.
+        /// An exception context is needed to proper delete write buffers without finalization.
+        /// release_task handles destruction outside the lock, then cleanup under the lock.
+        release_task(std::move(item));
         return;
     }
 

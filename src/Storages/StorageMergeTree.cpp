@@ -1037,6 +1037,17 @@ std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMerge(
                 formatReadableSizeWithBinarySuffix(background_memory_tracker.get()),
                 formatReadableSizeWithBinarySuffix(background_memory_tracker.getSoftLimit()));
     }
+    /// proton : starts. See memory_limited_merge_backoff_until_sec; manual OPTIMIZE (aggressive) bypasses.
+    else if (UInt64 backoff_until = memory_limited_merge_backoff_until_sec.load();
+             !aggressive && static_cast<UInt64>(time(nullptr)) < backoff_until)
+    {
+        if (out_disable_reason)
+            *out_disable_reason = fmt::format(
+                "Backing off merge selection after {} consecutive memory-limited merge failure(s), {} second(s) left",
+                consecutive_memory_limited_merge_failures.load(),
+                backoff_until - static_cast<UInt64>(time(nullptr)));
+    }
+    /// proton : ends
     else if (partition_id.empty())
     {
         UInt64 max_source_parts_size = merger_mutator->getMaxSourcePartsSizeForMerge();
@@ -2451,7 +2462,19 @@ void StorageMergeTree::populateCommittedSNFromParts()
         /// We are progressing committed sn here as the committed sn in sn.txt in parts directories
         /// shows more recent than that in committed_sn.txt
         LOG_INFO(log, "Progressing committed_sn from {} to {}", committed, next_expecting_sn - 1);
-        setCommittedSN(next_expecting_sn - 1);
+
+        /// Merges prune sequence ranges <= committedSN(), so it must never run ahead of committed_sn.txt
+        /// or a later crash re-consumes the pruned ranges as missing and duplicates them.
+        try
+        {
+            commitSN(next_expecting_sn - 1);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Failed to persist reconciled committed_sn");
+            setCommittedSN(next_expecting_sn - 1);
+        }
+
         setInMemoryCommittedSN(next_expecting_sn - 1);
     }
 
