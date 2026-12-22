@@ -81,4 +81,16 @@ PyObjectPtr iterNext(const PyObjectPtr & iterator);
 /// Normalize a Python rows object into a list of tuples for tuple conversion.
 /// If tuple_size == 1, allow list/tuple-of-scalars or scalar values by wrapping into 1-element tuples.
 PyObjectPtr normalizePythonListForTuple(const PyObjectPtr & py_list, size_t tuple_size);
+
+/// Set the text-decoding keyword arguments used by every `subprocess.run()` call that drives pip.
+///
+/// Decoding must be pinned to UTF-8 rather than left to `text=True`, which falls back to the
+/// locale encoding. The embedded interpreter normally runs under the C locale (LANG/LC_ALL are
+/// unset in our images and under systemd), making that fallback ASCII, while pip always writes
+/// UTF-8 - its download progress bar is U+2501. Decoding pip's output as ASCII raises
+/// UnicodeDecodeError inside subprocess.run after pip has already done its work.
+///
+/// `kwargs` must be a dict and the GIL must be held. Shared (rather than inlined at each call
+/// site) so the decoding contract is defined once and can be exercised directly by tests.
+void applyPipSubprocessDecoding(PyObject * kwargs);
 }

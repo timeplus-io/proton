@@ -14,9 +14,11 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <clocale>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 using namespace DB::cpython;
 
@@ -370,6 +372,190 @@ TEST_F(CPythonTest, RefreshImportStateExtendsNamespacePackagePaths)
     }
     if (PyErr_Occurred())
         PyErr_Clear();
+}
+
+namespace
+{
+/// One repetition of pip's download progress bar glyph, U+2501, as pip writes it: raw UTF-8.
+const std::string bar_glyph_utf8 = "\xe2\x94\x81";
+constexpr int bar_repetitions = 600;
+
+struct ChildRunOutcome
+{
+    bool raised = false;
+    std::string exception_type;
+    std::string decoded_stdout;
+};
+
+/// Run a child that writes `bar_repetitions` UTF-8 progress-bar glyphs straight to its stdout
+/// buffer - byte for byte what pip emits mid-download, independent of the child's own locale.
+///
+/// `legacy_text_mode` reproduces the pre-fix configuration (`text=True`, i.e. decode using the
+/// parent's locale encoding); otherwise the production decoding options are applied. GIL must be
+/// held by the caller.
+ChildRunOutcome runProgressBarChild(const std::string & interpreter, bool legacy_text_mode)
+{
+    ChildRunOutcome outcome;
+
+    const std::string child_code
+        = "import sys; sys.stdout.buffer.write('\\u2501'.encode('utf-8') * " + std::to_string(bar_repetitions) + ")";
+
+    auto subprocess_module = PyObjectPtr{PyImport_ImportModule("subprocess")};
+    if (!subprocess_module)
+        return outcome;
+    auto subprocess_run = PyObjectPtr{PyObject_GetAttrString(subprocess_module.get(), "run")};
+    if (!subprocess_run)
+        return outcome;
+
+    auto cmd_list = PyObjectPtr{PyList_New(3)};
+    PyList_SetItem(cmd_list.get(), 0, PyUnicode_FromString(interpreter.c_str()));
+    PyList_SetItem(cmd_list.get(), 1, PyUnicode_FromString("-c"));
+    PyList_SetItem(cmd_list.get(), 2, PyUnicode_FromString(child_code.c_str()));
+
+    auto call_args = PyObjectPtr{PyTuple_New(1)};
+    PyTuple_SetItem(call_args.get(), 0, cmd_list.release());
+
+    auto kwargs = PyObjectPtr{PyDict_New()};
+    auto capture_key = PyObjectPtr{PyUnicode_FromString("capture_output")};
+    auto capture_value = PyObjectPtr{PyBool_FromLong(1)};
+    PyDict_SetItem(kwargs.get(), capture_key.get(), capture_value.get());
+
+    if (legacy_text_mode)
+    {
+        auto text_key = PyObjectPtr{PyUnicode_FromString("text")};
+        auto text_value = PyObjectPtr{PyBool_FromLong(1)};
+        PyDict_SetItem(kwargs.get(), text_key.get(), text_value.get());
+    }
+    else
+    {
+        applyPipSubprocessDecoding(kwargs.get());
+    }
+
+    auto result = PyObjectPtr{PyObject_Call(subprocess_run.get(), call_args.get(), kwargs.get())};
+    if (!result)
+    {
+        outcome.raised = true;
+
+        PyObject *ptype, *pvalue, *ptraceback;
+        PyErr_Fetch(&ptype, &pvalue, &ptraceback);
+        if (pvalue)
+            outcome.exception_type = Py_TYPE(pvalue)->tp_name;
+        Py_XDECREF(ptype);
+        Py_XDECREF(pvalue);
+        Py_XDECREF(ptraceback);
+        PyErr_Clear();
+
+        return outcome;
+    }
+
+    auto stdout_attr = PyObjectPtr{PyObject_GetAttrString(result.get(), "stdout")};
+    if (stdout_attr && PyUnicode_Check(stdout_attr.get()))
+    {
+        if (const char * text = PyUnicode_AsUTF8(stdout_attr.get()))
+            outcome.decoded_stdout = text;
+    }
+    if (PyErr_Occurred())
+        PyErr_Clear();
+
+    return outcome;
+}
+
+/// Value of a string entry in a kwargs dict, or "" when absent/not a str. GIL must be held.
+std::string dictStringValue(PyObject * dict, const char * key)
+{
+    PyObject * value = PyDict_GetItemString(dict, key); /// borrowed
+    if (!value || !PyUnicode_Check(value))
+    {
+        if (PyErr_Occurred())
+            PyErr_Clear();
+        return "";
+    }
+    const char * text = PyUnicode_AsUTF8(value);
+    return text ? text : "";
+}
+
+/// locale.getpreferredencoding(False) - what `text=True` decodes with. GIL must be held.
+std::string preferredEncoding()
+{
+    auto locale_module = PyObjectPtr{PyImport_ImportModule("locale")};
+    if (!locale_module)
+        return "";
+    auto result = PyObjectPtr{PyObject_CallMethod(locale_module.get(), "getpreferredencoding", "O", Py_False)};
+    if (!result || !PyUnicode_Check(result.get()))
+    {
+        if (PyErr_Occurred())
+            PyErr_Clear();
+        return "";
+    }
+    const char * name = PyUnicode_AsUTF8(result.get());
+    return name ? name : "";
+}
+}
+
+/// Regression test for #12291: pip's output must be decoded as UTF-8 regardless of the locale the
+/// embedded interpreter happens to run under. Before the fix, `text=True` decoded with the locale
+/// encoding - ASCII whenever LANG/LC_ALL are unset, as in the all-in-one image and under systemd -
+/// so pip's U+2501 download progress bar raised UnicodeDecodeError *after* pip had already
+/// installed the package, surfacing as a bare "pip command failed".
+TEST_F(CPythonTest, PipSubprocessDecodesProgressBarOutputUnderCLocale)
+{
+    const auto interpreter = PythonPackage::getPythonInterpreterInfo().path;
+    ASSERT_FALSE(interpreter.empty());
+
+    /// Pin the locale to C so the ASCII decode path is exercised deterministically rather than
+    /// depending on the ambient LANG of whoever runs the suite.
+    const char * previous_locale_raw = std::setlocale(LC_ALL, nullptr);
+    const std::string previous_locale = previous_locale_raw ? previous_locale_raw : "C";
+    std::setlocale(LC_ALL, "C");
+    SCOPE_EXIT({ std::setlocale(LC_ALL, previous_locale.c_str()); });
+
+    GILGuard gil_guard(true);
+
+    std::string expected_stdout;
+    expected_stdout.reserve(bar_glyph_utf8.size() * bar_repetitions);
+    for (int i = 0; i < bar_repetitions; ++i)
+        expected_stdout += bar_glyph_utf8;
+
+    /// The fix: decoding is pinned to UTF-8, so the bar round-trips.
+    const auto fixed = runProgressBarChild(interpreter, /*legacy_text_mode=*/false);
+    EXPECT_FALSE(fixed.raised) << "production decoding raised " << fixed.exception_type;
+    EXPECT_EQ(fixed.decoded_stdout, expected_stdout);
+
+    /// And confirm the test is actually exercising the failure mode: with the pre-fix
+    /// configuration the very same child output is undecodable. Only assert this where the C
+    /// locale really did yield a non-UTF-8 codeset - some environments force UTF-8 regardless,
+    /// and there the old configuration would (harmlessly) have worked too.
+    const auto encoding = preferredEncoding();
+    const bool locale_is_ascii = encoding.find("ANSI_X3.4") != std::string::npos || encoding == "ascii" || encoding == "US-ASCII";
+    if (!locale_is_ascii)
+        GTEST_SKIP() << "locale codeset is '" << encoding << "', cannot exercise the ASCII decode path";
+
+    const auto legacy = runProgressBarChild(interpreter, /*legacy_text_mode=*/true);
+    EXPECT_TRUE(legacy.raised) << "expected text=True to fail under an ASCII locale";
+    EXPECT_EQ(legacy.exception_type, "UnicodeDecodeError");
+}
+
+/// Unconditional companion to the behavioural test above, which can only tell the fix apart from
+/// `text=True` while the interpreter is *not* in UTF-8 mode: once it is, setlocale() no longer
+/// moves getpreferredencoding(), the discriminating assertion is skipped, and a reverted fix would
+/// go unnoticed. Assert the decoding contract itself so that reverting to `text=True` fails here
+/// regardless of locale, UTF-8 mode, or interpreter version.
+TEST_F(CPythonTest, PipSubprocessDecodingOptionsArePinnedToUtf8)
+{
+    GILGuard gil_guard(true);
+
+    auto kwargs = PyObjectPtr{PyDict_New()};
+    ASSERT_TRUE(kwargs);
+
+    applyPipSubprocessDecoding(kwargs.get());
+
+    EXPECT_EQ(dictStringValue(kwargs.get(), "encoding"), "utf-8") << "pip output must be decoded as UTF-8, not the locale encoding";
+    EXPECT_EQ(dictStringValue(kwargs.get(), "errors"), "replace") << "an unexpected byte must not fail an install that succeeded";
+
+    /// `text=True` is what reintroduces locale-dependent decoding; it must never come back.
+    auto text_key = PyObjectPtr{PyUnicode_FromString("text")};
+    ASSERT_TRUE(text_key);
+    EXPECT_EQ(PyDict_Contains(kwargs.get(), text_key.get()), 0) << "text=True decodes with the locale encoding - see #12291";
 }
 
 #endif
