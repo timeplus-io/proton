@@ -143,6 +143,10 @@ StorageAlert::StorageAlert(
     select_query.inner_query = ast;
     select_query.select_table_ids.emplace_back(target_storage_id.database_name, target_storage_id.table_name);
 
+    StorageInMemoryMetadata storage_metadata;
+    storage_metadata.setSelectQuery(select_query);
+    setInMemoryMetadata(storage_metadata);
+
     if (validation_level != ValidationLevel::None)
         validateSelectQuery(validation_level == ValidationLevel::Quick);
 }

@@ -259,19 +259,25 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
     {
         auto depend_table = DatabaseCatalog::instance().getTable(depend_id, context);
         auto metadata_snapshot = depend_table->getInMemoryMetadataPtr();
-        if (metadata_snapshot->getSelectQuery().inner_query)
+        /// proton: starts.
+        /// FIXME: Need to check membership of required columns
+        const auto & inner_query = metadata_snapshot->getSelectQuery().inner_query;
+        if (inner_query)
         {
-            /// proton: starts. MV supported union query for now
-            /// FIXME: Need to check membership of required columns
-            const auto & select_with_union_query = metadata_snapshot->getSelectQuery().inner_query;
-            for (const auto & select_query : select_with_union_query->as<ASTSelectWithUnionQuery&>().list_of_selects->children)
+            ASTs selects;
+            if (const auto * select_with_union_query = inner_query->as<ASTSelectWithUnionQuery>())
+                selects = select_with_union_query->list_of_selects->children;
+            else if (inner_query->as<ASTSelectQuery>())
+                selects.emplace_back(inner_query);
+
+            for (const auto & select_query : selects)
             {
                 auto required_columns = InterpreterSelectQuery(select_query, context, SelectQueryOptions{}.noModify()).getRequiredColumns();
                 for (const auto & col_name : required_columns)
                     name_deps[col_name].push_back(depend_id.table_name);
             }
-            /// proton: ends.
         }
+        /// proton: ends.
     }
     return name_deps;
 }

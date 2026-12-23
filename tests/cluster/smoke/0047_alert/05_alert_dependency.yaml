@@ -1,0 +1,72 @@
+tags:
+  - python_udf
+
+description: |
+  Issue #12035: after DROP ALERT, dropping the source stream still failed with
+  HAVE_DEPENDENT_OBJECTS. Restart so the alert is reattached and registers its
+  view-dependency edge, then verify DROP ALERT clears it and the source stream
+  drops cleanly.
+
+steps:
+  - type: query
+    sql: CREATE STREAM monitor(value string);
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: |
+      CREATE OR REPLACE FUNCTION print(value string) RETURNS string LANGUAGE PYTHON AS $$
+      def print(value):
+          for v in value:
+              print(v)
+          return value
+      $$
+
+  - type: wait
+    time: 1
+
+  - type: query
+    sql: |
+      CREATE ALERT test
+      BATCH 10 EVENTS WITH TIMEOUT 5s
+      LIMIT 1 ALERTS PER 15s
+      CALL print
+      AS SELECT value FROM monitor;
+
+  - type: wait
+    time: 1
+
+  - type: command
+    node: [s1]
+    shell: docker restart $(docker ps -a --format '{{.Names}}' --filter 'label=com.docker.compose.project=smoke_<<.CONTAINER_NAME_PREFIX>>' | grep timeplus)
+
+  - type: wait
+    time: 20
+
+  - name: alert-dep-health
+    type: health_check
+    protocol: tcp
+
+  - type: check
+    target_name: alert-dep-health
+    expected_result:
+      - ['true']
+
+  - type: stream
+    name: drop-source-blocked
+    query: DROP STREAM monitor;
+
+  - type: check
+    target_name: drop-source-blocked
+    expected_result:
+      - ['error_code:630']
+
+  - type: query
+    sql: DROP ALERT test;
+
+  - type: wait
+    time: 2
+
+  - type: query
+    sql: DROP STREAM monitor;
