@@ -33,16 +33,16 @@ steps:
 
   - type: query
     sql: |
-      CREATE OR REPLACE FUNCTION requests_Proton(value string) RETURNS string LANGUAGE PYTHON AS $$
+      CREATE OR REPLACE FUNCTION requests_timeplusd(value string) RETURNS string LANGUAGE PYTHON AS $$
       import json
       import requests
-      def requests_Proton(value):
+      def requests_timeplusd(value):
           for v in value:
-              requests.post("http://p1:8123/proton/v1/ingest/streams/monitor", 
+              requests.post("http://p1:8123/proton/v1/ingest/streams/monitor",
               data=json.dumps({"columns":["value"],"data":[[v]]}))
           return value
       $$
-      
+
   - type: wait
     time: 1
 
@@ -78,11 +78,17 @@ steps:
       - ['test', any_value]
 
   - type: query
+    sql: DROP ALERT test;
+
+  - type: wait
+    time: 2
+
+  - type: query
     sql: |
-      CREATE or REPLACE ALERT test
+      CREATE ALERT test
       BATCH 9 EVENTS WITH TIMEOUT 4s
       LIMIT 1 ALERTS PER 14s
-      CALL requests_Proton
+      CALL requests_timeplusd
       AS SELECT value FROM monitor;
 
   - type: wait
@@ -116,7 +122,7 @@ steps:
   - type: check
     target_name: alert-1-1
     expected_result:
-      - ['test', any_value, 2, any_value, 'default', any_value, 'default']
+      - ['test', any_value, 1, any_value, '', any_value, 'default']
 
   - type: stream
     name: alert-2-1
@@ -133,7 +139,7 @@ steps:
         CREATE ALERT default.test
         BATCH 9 EVENTS WITH TIMEOUT 4s
         LIMIT 1 ALERT PER 14s
-        CALL requests_Proton
+        CALL requests_timeplusd
         AS SELECT
           value
         FROM
@@ -163,7 +169,7 @@ steps:
       CREATE ALERT test
       BATCH 9 EVENTS WITH TIMEOUT 4s
       LIMIT 1 ALERTS PER 14s
-      CALL requests_Proton
+      CALL requests_timeplusd
       AS SELECT value FROM monitor;
 
   - type: stream

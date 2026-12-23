@@ -26,19 +26,15 @@ extern const int BAD_ARGUMENTS;
 
 bool ParserCreateAlertQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & expected, bool hint)
 {
-    bool or_replace = false;
     bool if_not_exists = false;
 
     if (!ParserKeyword{"CREATE"}.ignore(pos, expected))
         return false;
 
-    if (ParserKeyword{"OR REPLACE"}.ignore(pos, expected, false))
-        or_replace = true;
-
     if (!ParserKeyword{"ALERT"}.ignore(pos, expected))
         return false;
 
-    if (!or_replace && ParserKeyword{"IF NOT EXISTS"}.ignore(pos, expected))
+    if (ParserKeyword{"IF NOT EXISTS"}.ignore(pos, expected))
         if_not_exists = true;
 
     ParserIdentifier name_p{};
@@ -156,7 +152,6 @@ bool ParserCreateAlertQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expect
 
     tryGetIdentifierNameInto(function_name, query->function_name);
 
-    query->or_replace = or_replace;
     query->if_not_exists = if_not_exists;
 
     query->batch_size = batch_size;

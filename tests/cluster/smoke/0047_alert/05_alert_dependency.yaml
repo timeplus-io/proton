@@ -39,19 +39,36 @@ steps:
 
   - type: command
     node: [s1]
-    shell: docker restart $(docker ps -a --format '{{.Names}}' --filter 'label=com.docker.compose.project=smoke_<<.CONTAINER_NAME_PREFIX>>' | grep timeplus)
-
-  - type: wait
-    time: 20
+    shell: docker restart $(docker ps -a --format '{{.Names}}' --filter 'label=com.docker.compose.project=smoke_<<.CONTAINER_NAME_PREFIX>>' | grep proton-server)
 
   - name: alert-dep-health
-    type: health_check
-    protocol: tcp
+    type: command
+    node: [s1]
+    shell: |
+      set +e
+      if [ "<<.nodes>>" = "1" ]; then
+        HOSTS="<<.CONTAINER_NAME_PREFIX>>_proton-server"
+      else
+        HOSTS="<<.CONTAINER_NAME_PREFIX>>_proton-server1 <<.CONTAINER_NAME_PREFIX>>_proton-server2 <<.CONTAINER_NAME_PREFIX>>_proton-server3"
+      fi
+      end=$(($(date +%s) + 90))
+      while [ $(date +%s) -lt $end ]; do
+        ok=1
+        for h in $HOSTS; do
+          docker exec "$h" curl -sf http://localhost:8123/proton/ping >/dev/null 2>&1 || ok=0
+        done
+        if [ $ok -eq 1 ]; then
+          echo "true"
+          exit 0
+        fi
+        sleep 1
+      done
+      echo "false"
+      exit 1
 
   - type: check
     target_name: alert-dep-health
-    expected_result:
-      - ['true']
+    expected_result: ['true']
 
   - type: stream
     name: drop-source-blocked

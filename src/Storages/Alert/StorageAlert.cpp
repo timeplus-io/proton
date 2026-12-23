@@ -28,18 +28,20 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <TableFunctions/TableFunctionPythonCall.h>
 #include <Common/Random.h>
-
 #include <base/sleep.h>
 
 #include <boost/smart_ptr/make_shared.hpp>
+
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+extern const int CANNOT_SCHEDULE_TASK;
 extern const int INCORRECT_QUERY;
 extern const int RESOURCE_NOT_INITED;
+extern const int TIMEOUT_EXCEEDED;
 extern const int UNKNOWN_EXCEPTION;
 extern const int UNSUPPORTED;
 }
@@ -95,10 +97,13 @@ StorageID getSelectedStorageID(ASTPtr ast)
 }
 }
 
-void StorageAlert::validateSelectQuery(bool quick)
+void StorageAlert::validateSelectQuery(const std::string & select_query, bool quick, const ContextMutablePtr & context_)
 {
-    auto context = getContext();
-    auto select_context = Context::createCopy(context);
+    auto ast = parseSelectQuery(select_query, context_);
+    if (!ast)
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Not a select query: {}", select_query);
+
+    auto select_context = Context::createCopy(context_);
     select_context->makeQueryContext();
     select_context->setCurrentQueryId(""); /// generate random query_id
 
@@ -109,7 +114,7 @@ void StorageAlert::validateSelectQuery(bool quick)
         opts.analyze(true);
     }
 
-    InterpreterSelectQuery select_interpreter(select_query.inner_query, select_context, opts);
+    InterpreterSelectQuery select_interpreter(ast, select_context, opts);
     const auto & query_info = select_interpreter.getQueryInfo();
     if (!query_info.syntax_analyzer_result->streaming)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Alert query must be streaming query");
@@ -129,26 +134,25 @@ StorageAlert::StorageAlert(
     StorageID storage_id, cluster::protocol::AlertDescriptorPtr desc_, ValidationLevel validation_level, ContextMutablePtr context_)
     : IStorage(storage_id)
     , WithMutableContext(context_)
-    , desc(desc_)
+    , desc(std::move(desc_))
     , query_id(generateInnerQueryID(storage_id))
     , wait_for_dependencies(validation_level == ValidationLevel::None)
-    , logger(getLogger("StorageAlert#" + desc_->name))
+    , logger(getLogger(storage_id.getNameForLogs() + " (Alert)"))
 {
     auto ast = parseSelectQuery(desc->select_query, getContext());
     if (!ast)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Not a select query: {}", desc->select_query);
 
-    auto target_storage_id = getSelectedStorageID(ast);
+    if (validation_level != ValidationLevel::None)
+        validateSelectQuery(desc->select_query, validation_level == ValidationLevel::Quick, getContext());
 
+    auto target_storage_id = getSelectedStorageID(ast);
     select_query.inner_query = ast;
     select_query.select_table_ids.emplace_back(target_storage_id.database_name, target_storage_id.table_name);
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setSelectQuery(select_query);
     setInMemoryMetadata(storage_metadata);
-
-    if (validation_level != ValidationLevel::None)
-        validateSelectQuery(validation_level == ValidationLevel::Quick);
 }
 
 StorageAlert::~StorageAlert()
@@ -156,15 +160,14 @@ StorageAlert::~StorageAlert()
     try
     {
         shutdown(/*dropping=*/false);
-        if (executor.joinable())
-            executor.join();
-
-        LOG_INFO(logger, "Alert stopped");
+        LOG_INFO(logger, "Stopped");
     }
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
+
+    chassert(!executor.has_value());
 }
 
 void StorageAlert::startup()
@@ -180,7 +183,9 @@ void StorageAlert::startup()
     if (!wait_for_dependencies)
         checkDependencies();
 
-    executor = ThreadFromGlobalPool{[alert_holder = shared_from_this(), context_holder = getContext(), this]() noexcept { run(); }};
+    schedule();
+
+    LOG_INFO(logger, "Startup");
 #else
     throw Exception(ErrorCodes::UNSUPPORTED, "Python UDF is disabled, cannot create Alerts");
 #endif
@@ -188,17 +193,29 @@ void StorageAlert::startup()
 
 void StorageAlert::run()
 {
+    LOG_INFO(logger, "Background run start");
+
     query_context = Context::createCopy(getContext());
     query_context->setCurrentQueryId(query_id);
     query_context->setIngestMode(IngestMode::Sync); /// Sync ingest to make sure the sink is successful
 
+    SCOPE_EXIT({
+        io.store(nullptr);
+        query_context.reset();
+
+        LOG_INFO(logger, "Background run finish");
+
+        {
+            std::lock_guard lock{background_execution_mutex};
+            background_execution_complete = true;
+        }
+        background_execution_cv.notify_all();
+    });
+
     CurrentThread::QueryScope query_scope(query_context);
-
-    SCOPE_EXIT(stopped.test_and_set());
-
     pipeline_stage.store(Stage::Build);
 
-    while (!stopped.test())
+    while (running.load())
     {
         switch (pipeline_stage.load())
         {
@@ -522,35 +539,106 @@ void StorageAlert::executeBackgroundPipeline()
     chassert(pipeline_io);
 
     CompletedPipelineExecutor pipeline_executor(pipeline_io->pipeline);
-    pipeline_executor.setCancelCallback(
-        [this]() {
-            /// TODO handle leader change
-            return shut.test();
-        },
-        internal_recheck_interval_ms);
+    pipeline_executor.setCancelCallback([this]() { return !running.load(); }, internal_recheck_interval_ms);
     pipeline_executor.execute();
 }
 
 void StorageAlert::shutdown(bool /*dropping*/)
 {
-    if (shut.test_and_set() || !started.test())
+    if (!started.test() || stopped.test_and_set())
         return;
 
     LOG_INFO(logger, "Shutting down");
+
+    {
+        std::unique_lock lock(scheduling_mutex);
+        doUnscheduleUnlocked(true);
+        executor_status_cv.wait(lock, [this] { return !executor.has_value(); });
+    }
+    LOG_INFO(logger, "Unscheduled");
 
     auto storage_id = getStorageID();
     for (const auto & select_table_id : select_query.select_table_ids)
         DatabaseCatalog::instance().removeDependency(select_table_id, storage_id);
 
-    while (!stopped.test())
-    {
-        sleepForMilliseconds(500);
-    }
-
-    io.store(nullptr);
-    query_context.reset();
-
     LOG_INFO(logger, "Shut down");
+}
+
+int StorageAlert::schedule()
+{
+    if (!started.test())
+        return ErrorCodes::RESOURCE_NOT_INITED;
+
+    std::lock_guard lock(scheduling_mutex);
+    LOG_INFO(logger, "Schedule alert: current_status={}", scheduling_status);
+    switch (scheduling_status)
+    {
+        case SchedulingStatus::Scheduled:
+        {
+            return ErrorCodes::OK;
+        }
+        case SchedulingStatus::Unscheduling:
+        {
+            /// Last unschedule is in progress, return timeout directly, need to retry
+            return ErrorCodes::TIMEOUT_EXCEEDED;
+        }
+        case SchedulingStatus::Unscheduled:
+        {
+            chassert(!executor.has_value());
+            running = true;
+            {
+                std::lock_guard background_lock{background_execution_mutex};
+                background_execution_complete = false;
+            }
+            executor.emplace([alert_holder = shared_from_this(), context_holder = getContext(), this]() noexcept { run(); });
+            scheduling_status = SchedulingStatus::Scheduled;
+            return ErrorCodes::OK;
+        }
+        case SchedulingStatus::Shutdown:
+            return ErrorCodes::OK;
+    }
+}
+
+int StorageAlert::doUnscheduleUnlocked(bool shutdown)
+{
+    LOG_INFO(logger, "Unschedule alert: current_status={}", scheduling_status);
+    switch (scheduling_status)
+    {
+        case SchedulingStatus::Scheduled:
+        {
+            chassert(executor.has_value());
+            scheduling_status = SchedulingStatus::Unscheduling;
+            auto success = getContext()->getAdhocSchedulePool().trySchedule([this, alert_holder = shared_from_this(), shutdown] {
+                /// Indicate background run() to stop
+                running = false;
+
+                while (true)
+                {
+                    constexpr auto TIMEOUT_SEC = 600;
+                    std::unique_lock background_execution_lock{background_execution_mutex};
+                    bool completed = background_execution_cv.wait_for(
+                        background_execution_lock, std::chrono::seconds(TIMEOUT_SEC), [this] { return background_execution_complete; });
+                    if (completed)
+                        break;
+                    LOG_ERROR(logger, "Alert background execution not stopped in {} secs.", TIMEOUT_SEC);
+                }
+
+                {
+                    std::lock_guard lock(scheduling_mutex);
+                    executor->join();
+                    executor.reset();
+                    scheduling_status = shutdown ? SchedulingStatus::Shutdown : SchedulingStatus::Unscheduled;
+                }
+                executor_status_cv.notify_all();
+            });
+
+            return success ? ErrorCodes::OK : ErrorCodes::CANNOT_SCHEDULE_TASK;
+        }
+        case SchedulingStatus::Unscheduling:
+        case SchedulingStatus::Unscheduled:
+        case SchedulingStatus::Shutdown:
+            return ErrorCodes::OK;
+    }
 }
 
 namespace

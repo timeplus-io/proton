@@ -6,7 +6,7 @@ description: |
   Main Steps:
   1.Create 2 stream
   2.Create python udf to send request ingest data into stream2
-  3.Create alert to select stream1 call python udf 
+  3.Create alert to select stream1 call python udf
   4.Ingest data into stream1 to trigger alert
   5.Check stream2 data
   6.Replace python udf to send request ingest data into stream1
@@ -26,10 +26,10 @@ steps:
 
   - type: query
     sql: |
-      CREATE OR REPLACE FUNCTION requests_Proton(value string) RETURNS string LANGUAGE PYTHON AS $$
+      CREATE OR REPLACE FUNCTION requests_timeplusd(value string) RETURNS string LANGUAGE PYTHON AS $$
       import json
       import requests
-      def requests_Proton(value):
+      def requests_timeplusd(value):
           for i in range(len(value)):
               requests.post("http://p1:8123/proton/v1/ingest/streams/action", data=json.dumps({"columns":["id","value"],"data":[[i,value[i].decode('utf-8')]]}))
           return value
@@ -43,7 +43,7 @@ steps:
       CREATE ALERT test
       BATCH 10 EVENTS WITH TIMEOUT 5s
       LIMIT 1 ALERTS PER 15s
-      CALL requests_Proton
+      CALL requests_timeplusd
       AS SELECT value FROM monitor;
 
   - type: wait
@@ -73,10 +73,10 @@ steps:
 
   - type: query
     sql: |
-      CREATE OR REPLACE FUNCTION requests_Proton(value string) RETURNS string LANGUAGE PYTHON AS $$
+      CREATE OR REPLACE FUNCTION requests_timeplusd(value string) RETURNS string LANGUAGE PYTHON AS $$
       import json
       import requests
-      def requests_Proton(value):
+      def requests_timeplusd(value):
           for v in value:
               requests.post("http://p1:8123/proton/v1/ingest/streams/monitor", data=json.dumps({"columns":["value"],"data":[[v.decode('utf-8')]]}))
           return value
@@ -86,11 +86,17 @@ steps:
     time: 1
 
   - type: query
+    sql: DROP ALERT test;
+
+  - type: wait
+    time: 1
+
+  - type: query
     sql: |
-      CREATE or REPLACE ALERT test
+      CREATE ALERT test
       BATCH 10 EVENTS WITH TIMEOUT 5s
       LIMIT 1 ALERTS PER 15s
-      CALL requests_Proton
+      CALL requests_timeplusd
       AS SELECT value FROM monitor;
 
   - type: wait

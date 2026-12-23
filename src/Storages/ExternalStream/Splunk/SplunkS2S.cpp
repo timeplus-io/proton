@@ -105,9 +105,6 @@ SplunkS2S::SplunkS2S(
     ContextPtr context)
     : StorageExternalStreamImpl(std::move(storage_id), std::move(metadata), std::move(settings_), context)
 {
-    /// dummy = std::make_unique<DummyLayered>();
-    chassert(settings);
-    chassert(!settings->target_stream.value.empty());
     global_context = context->getGlobalContext();
 }
 
