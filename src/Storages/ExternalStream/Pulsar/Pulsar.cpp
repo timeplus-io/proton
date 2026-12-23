@@ -3,6 +3,7 @@
 #if USE_PULSAR
 
 #include <Cluster/Common/Constants.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeMap.h>
@@ -158,7 +159,7 @@ void Pulsar::validateSettings(const ExternalStreamSettingsPtr & new_settings, bo
 pulsar::ClientConfiguration Pulsar::createClientConfig(const ExternalStreamSettingsPtr & settings_) const
 {
     pulsar::ClientConfiguration config;
-
+    config.setOperationTimeoutSeconds(settings_->client_operation_timeout_sec.value);
     config.setUseTls(serviceUrl().starts_with("pulsar+ssl://"));
 
     if (settings_->skip_server_cert_check)
@@ -487,7 +488,7 @@ pulsar::Producer Pulsar::createProducer(const ContextPtr & context)
     /// Producer name must be unique. Otherwise, it will return ProducerBusy error (because the producer already exists).
     /// So, we need to make sure that when a MV creates a pipeline on each node (when the MV gets created),
     /// it will have a unique producer name on each node.
-    auto name = fmt::format("tp-{}-{}-{}", getLoggerName(), context->getCurrentQueryId(), context->getNodeID());
+    auto name = fmt::format("tp-{}-{}-{}-{}", getLoggerName(), context->getCurrentQueryId(), context->getNodeID(), UUIDHelpers::generateV4());
     config.setProducerName(name);
 
     /// Batching
@@ -501,18 +502,24 @@ pulsar::Producer Pulsar::createProducer(const ContextPtr & context)
     config.setMaxPendingMessages(static_cast<int>(query_settings.pulsar_max_pending_messages.value));
 
     config.setPartitionsRoutingMode(pulsar::ProducerConfiguration::PartitionsRoutingMode::RoundRobinDistribution);
+    config.setSendTimeout(settings->send_timeout_sec.value * 1000);
 
     pulsar::Producer producer;
     auto res = executeWithRetry(
         [&, this]() { return client.createProducer(getTopic(), config, producer); }, "createProducer", /*timeout_ms=*/2'000, logger);
 
     if (res != pulsar::ResultOk)
+    {
+        LOG_ERROR(logger, "Failed to create producer '{}': {}", name, pulsar::strResult(res));
         throw Exception(
             ErrorCodes::CANNOT_CONNECT_SERVER,
             "Failed to create producer for topic {} on {}: {}",
             getTopic(),
             serviceUrl(),
             pulsar::strResult(res));
+    }
+    else
+        LOG_INFO(logger, "Created producer '{}'", name);
 
     return producer;
 }

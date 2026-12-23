@@ -71,7 +71,9 @@ class ASTStorage;
     M(String, jwt, "", "The JSON web token for the client to use JWT authentication.", 0) \
     M(UInt64, connections_per_broker, 1, "Sets the max number of connection that this external stream will open to a single broker. By default, the connection pool will use a single connection for all the producers and consumers. Increasing this parameter may improve throughput when using many producers over a high latency connection.", 0) \
     M(UInt64, memory_limit, 0, "Configure a limit on the amount of memory that will be allocated by this external stream. Setting this to 0 will disable the limit. By default this is disabled.", 0) \
-    M(UInt64, io_threads, 1, "Set the number of IO threads to be used by the Pulsar client. Default is 1 thread.", 0)
+    M(UInt64, io_threads, 1, "Set the number of IO threads to be used by the Pulsar client. Default is 1 thread.", 0) \
+    M(UInt64, client_operation_timeout_sec, 30, "Timeout of client operations (subscribe, create producer, close, unsubscribe)", 0) \
+    M(UInt64, send_timeout_sec, 30, "If a message is not acknowledged by the server before the send_timeout_sec expires, an error will be reported.", 0)
 
 #define ICEBERG_EXTERNAL_STREAM_SETTINGS(M, ALIAS) \
     M(String, iceberg_storage_endpoint, "", "Endpoint for data storage.", 0) \
