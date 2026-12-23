@@ -22,6 +22,7 @@
 #include <base/safeExit.h>
 #include <base/sleep.h>
 #include <Common/formatReadable.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryWorker.h>
 #include <Common/VersionRevision.h>
@@ -1292,6 +1293,8 @@ try
             total_memory_tracker.setMetric(CurrentMetrics::MemoryTracking);
             total_memory_tracker.setJemallocFlushProfileInterval(new_server_settings.jemalloc_flush_profile_interval_bytes);
             total_memory_tracker.setJemallocFlushProfileOnMemoryExceeded(new_server_settings.jemalloc_flush_profile_on_memory_exceeded);
+
+            CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(new_server_settings.min_allocation_size_to_throw_on_memory_limit);
 
             size_t merges_mutations_memory_usage_soft_limit = new_server_settings.merges_mutations_memory_usage_soft_limit;
 

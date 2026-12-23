@@ -11,7 +11,7 @@ extern "C" void * clickhouse_malloc(size_t size)
     if (res)
     {
         AllocationTrace trace;
-        size_t actual_size = Memory::trackMemory(size, trace);
+        size_t actual_size = Memory::trackMemory(size, trace, std::nothrow);
         trace.onAlloc(res, actual_size);
     }
     return res;
@@ -23,7 +23,7 @@ extern "C" void * clickhouse_calloc(size_t number_of_members, size_t size)
     if (res)
     {
         AllocationTrace trace;
-        size_t actual_size = Memory::trackMemory(number_of_members * size, trace);
+        size_t actual_size = Memory::trackMemory(number_of_members * size, trace, std::nothrow);
         trace.onAlloc(res, actual_size);
     }
     return res;
@@ -41,7 +41,7 @@ extern "C" void * clickhouse_realloc(void * ptr, size_t size)
     if (res)
     {
         AllocationTrace trace;
-        size_t actual_size = Memory::trackMemory(size, trace);
+        size_t actual_size = Memory::trackMemory(size, trace, std::nothrow);
         trace.onAlloc(res, actual_size);
     }
     return res;
@@ -70,7 +70,7 @@ extern "C" int clickhouse_posix_memalign(void ** memptr, size_t alignment, size_
     if (res == 0)
     {
         AllocationTrace trace;
-        size_t actual_size = Memory::trackMemory(size, trace);
+        size_t actual_size = Memory::trackMemory(size, trace, std::nothrow);
         trace.onAlloc(*memptr, actual_size);
     }
     return res;
