@@ -200,6 +200,17 @@ Client::Client(
     , retry_context(std::move(retry_context_))    /// proton: updates
     , log(getLogger("S3Client"))
 {
+    /// proton: starts. Enforce the retry-strategy invariant here rather than only in create().
+    /// doRequestWithRetryNetworkErrors dereferences client_configuration.retryStrategy, guarded
+    /// only by a chassert -- which is compiled out in every shipped build type (relwithdebinfo,
+    /// minsizerel, release), so a null strategy is a segfault there instead of a diagnosable error.
+    /// createClientConfiguration does not guarantee one is set: the AWS SDK's ClientConfiguration
+    /// constructor returns early, skipping InitRetryStrategy(), whenever a region is already
+    /// supplied by profile, environment or IMDS. Checking in the constructor covers every way a
+    /// Client can come into existence, not just the factory.
+    verifyClientConfiguration(client_configuration);
+    /// proton: ends.
+
     auto * endpoint_provider = dynamic_cast<Aws::S3::Endpoint::S3DefaultEpProviderBase *>(accessEndpointProvider().get());
     endpoint_provider->GetBuiltInParameters().GetParameter("Region").GetString(explicit_region);
     endpoint_provider->GetBuiltInParameters().GetParameter("Endpoint").GetString(initial_endpoint);

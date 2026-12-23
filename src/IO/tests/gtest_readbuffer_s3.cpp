@@ -11,6 +11,8 @@
 #include <sstream>
 #include <utility>
 
+#include <aws/core/client/DefaultRetryStrategy.h>
+
 #include <Common/RemoteHostFilter.h>
 #include <IO/ReadBufferFromS3.h>
 #include <IO/S3/Client.h>
@@ -85,12 +87,28 @@ struct ClientFake : DB::S3::Client
               1,
               DB::S3::ServerSideEncryptionKMSConfig(),
               std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("test_access_key", "test_secret"),
-              DB::S3::ClientFactory::instance().createClientConfiguration(
-                  "test_region", DB::RemoteHostFilter(), 1, false, false, {}, {}, "http"),
+              GetClientConfiguration(),
               Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
               DB::S3::ClientSettings(),
               nullptr)
     {}
+
+    static DB::S3::PocoHTTPClientConfiguration GetClientConfiguration()
+    {
+        auto configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
+            "test_region", DB::RemoteHostFilter(), 1, false, false, {}, {}, "http");
+
+        /// Same reason as in gtest_writebuffer_s3.cpp: createClientConfiguration does not guarantee
+        /// retryStrategy is set (the AWS SDK skips initializing one when a region is already
+        /// configured), and this mock bypasses Client::create(), which is what normally installs it.
+        /// These tests override GetObject and so do not currently reach the request path that
+        /// dereferences it, but the invariant should hold for any client we construct.
+        configuration.retryStrategy = std::make_shared<DB::S3::Client::RetryStrategy>(
+            std::make_shared<Aws::Client::DefaultRetryStrategy>(),
+            std::make_shared<DB::S3::Client::RetryContext>());
+
+        return configuration;
+    }
 
     std::optional<GetObjectFn> getObjectImpl;
 

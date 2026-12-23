@@ -9,6 +9,7 @@
 #include <aws/core/Aws.h>
 #include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
+#include <aws/core/client/DefaultRetryStrategy.h>
 #include <aws/core/config/AWSProfileConfigLoader.h>
 
 #include <aws/s3/model/CreateMultipartUploadRequest.h>
@@ -221,7 +222,7 @@ struct Client : DB::S3::Client
     static DB::S3::PocoHTTPClientConfiguration GetClientConfiguration()
     {
         DB::RemoteHostFilter remote_host_filter;
-        return DB::S3::ClientFactory::instance().createClientConfiguration(
+        auto configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
             "some-region",
             remote_host_filter,
             /* s3_max_redirects = */ 100,
@@ -230,6 +231,18 @@ struct Client : DB::S3::Client
             /* get_request_throttler = */ {},
             /* put_request_throttler = */ {}
         );
+
+        /// createClientConfiguration does not guarantee retryStrategy is set -- whether the AWS SDK
+        /// initializes one is environment-dependent (it skips doing so when a region is already
+        /// configured). Client::create() normally installs one regardless (see the wrapping in
+        /// ClientFactory::create). This mock constructs DB::S3::Client directly, bypassing the
+        /// factory, so install it here -- otherwise Client::doRequestWithRetryNetworkErrors can
+        /// dereference a null retryStrategy.
+        configuration.retryStrategy = std::make_shared<DB::S3::Client::RetryStrategy>(
+            std::make_shared<Aws::Client::DefaultRetryStrategy>(),
+            std::make_shared<DB::S3::Client::RetryContext>());
+
+        return configuration;
     }
 
     void setInjectionModel(std::shared_ptr<MockS3::InjectionModel> injections_)
