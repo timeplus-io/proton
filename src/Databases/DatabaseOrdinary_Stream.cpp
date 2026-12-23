@@ -9,55 +9,10 @@
 #include <Cluster/Requests/ListStreamsResponse.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/MetadataHelper.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
-#include <Parsers/ParserSelectQuery.h>
-#include <Parsers/parseQuery.h>
 #include <Storages/Alert/StorageAlert.h>
-
 
 namespace DB
 {
-
-namespace
-{
-TableNamesSet getAlertDependency(const cluster::protocol::AlertDescriptorPtr & desc, ContextPtr context)
-{
-    ParserSelectQuery select_p;
-    String parse_err;
-    const auto * query_text = desc->select_query.data();
-    auto select_ast = tryParseQuery(
-        select_p,
-        query_text,
-        query_text + desc->select_query.size(),
-        parse_err,
-        /*hilite=*/false,
-        "get alert dependencies",
-        /*allow_multi_statements=*/false,
-        /*max_query_size=*/0,
-        context->getSettingsRef().max_parser_depth);
-
-    chassert(select_ast);
-
-    const auto & select = select_ast->as<ASTSelectQuery &>();
-    chassert(select.tables());
-
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
-    chassert(tables_in_select_query.children.size() == 1);
-
-    const auto & tables_element = tables_in_select_query.children[0]->as<ASTTablesInSelectQueryElement &>();
-    chassert(tables_element.table_expression);
-
-    const auto & table_expression = tables_element.table_expression->as<ASTTableExpression &>();
-    chassert(table_expression.database_and_table_name != nullptr);
-
-    auto & id = table_expression.database_and_table_name->as<ASTTableIdentifier &>();
-    auto table_id = id.getTableId();
-
-    return {{.database = table_id.database_name, .table = table_id.table_name}};
-}
-}
 
 void DatabaseOrdinary::loadTablesMetadataFromMetaStore(const ContextPtr & local_context, ParsedTablesMetadata & metadata)
 {
@@ -164,16 +119,10 @@ void DatabaseOrdinary::loadAlertsMetadata(ContextPtr local_context, ParsedTables
     for (const auto & desc : list_alerts_resp->data().descs)
     {
         QualifiedTableName qualified_name{.database = desc->ns, .table = desc->name};
-        auto dependencies = getAlertDependency(desc, local_context);
-
         {
             std::lock_guard lock{metadata.mutex};
             metadata.parsed_tables[qualified_name] = {};
-            chassert(!dependencies.empty());
-            for (const auto & dependency : dependencies)
-                metadata.dependencies_info[dependency].dependent_database_objects.insert(qualified_name);
-            assert(metadata.dependencies_info[qualified_name].dependencies.empty());
-            metadata.dependencies_info[qualified_name].dependencies = std::move(dependencies);
+            metadata.independent_database_objects.emplace_back(std::move(qualified_name));
         }
 
         alert_descriptors.insert({desc->name, desc});
