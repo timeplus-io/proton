@@ -21,7 +21,12 @@ namespace ExternalStream
 class SplunkS2S final : public StorageExternalStreamImpl, public IServer
 {
 public:
-    SplunkS2S(StorageID storage_id, StorageInMemoryMetadata metadata, ExternalStreamSettingsPtr settings_, bool attach, ContextPtr context);
+    SplunkS2S(
+        StorageID storage_id,
+        StorageInMemoryMetadata metadata,
+        std::unique_ptr<ExternalStreamSettings> settings_,
+        bool attach,
+        ContextPtr context);
 
     ~SplunkS2S() override;
 

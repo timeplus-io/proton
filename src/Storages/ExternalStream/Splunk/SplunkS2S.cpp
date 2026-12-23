@@ -9,14 +9,11 @@
 #include <Storages/ExternalStream/Splunk/SplunkS2S.h>
 
 #include <boost/algorithm/string.hpp>
+#include <Poco/Net/SecureServerSocket.h>
 #include "Storages/ExternalStream/ExternalStreamSettings.h"
 
 #include <algorithm>
 #include <limits>
-
-#if USE_SSL
-#include <Poco/Net/SecureServerSocket.h>
-#endif
 
 namespace DB
 {
@@ -101,10 +98,16 @@ void validateTargetStream(const StorageID & target_storage_id, const ContextPtr 
 }
 
 SplunkS2S::SplunkS2S(
-    StorageID storage_id, StorageInMemoryMetadata metadata, ExternalStreamSettingsPtr settings_, bool /*attach*/, ContextPtr context)
+    StorageID storage_id,
+    StorageInMemoryMetadata metadata,
+    std::unique_ptr<ExternalStreamSettings> settings_,
+    bool /*attach*/,
+    ContextPtr context)
     : StorageExternalStreamImpl(std::move(storage_id), std::move(metadata), std::move(settings_), context)
 {
+    /// dummy = std::make_unique<DummyLayered>();
     chassert(settings);
+    chassert(!settings->target_stream.value.empty());
     global_context = context->getGlobalContext();
 }
 
@@ -274,9 +277,7 @@ SPLK::S2SV4InputConfigPtr SplunkS2S::getS2SConfig() const
     config->event_breaker_buffer_timeout_ms = static_cast<int64_t>(settings->event_breaker_buffer_timeout_ms.value);
     config->force_break_event_size = settings->force_break_event_size.value;
 
-    /// `batch_size` is shared with the NATS JetStream settings, which define it once. Keep the S2S
-    /// default (1000) when the setting is not explicitly configured.
-    config->batch_size = settings->batch_size.changed ? settings->batch_size.value : 1000;
+    config->batch_size = settings->batch_size.value;
     config->batch_timeout_ms = static_cast<int64_t>(settings->batch_timeout_ms.value);
     config->receive_buffer_size = settings->receive_buffer_size.value;
     config->idle_connection_timeout = settings->idle_connection_timeout.value;

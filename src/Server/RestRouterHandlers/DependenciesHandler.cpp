@@ -1,6 +1,9 @@
 #include <Server/RestRouterHandlers/DependenciesHandler.h>
 
 #include <Databases/IDatabase.h>
+#include <Storages/Alert/StorageAlert.h>
+#include <Storages/ExternalStream/StorageExternalStream.h>
+#include <Storages/ExternalStream/StorageExternalStreamImpl.h>
 #include <Storages/MatView/StorageMaterializedView.h>
 #include <Storages/StorageView.h>
 #include <Storages/Stream/StorageStream.h>
@@ -117,17 +120,27 @@ void DependenciesHandler::loadStreams(const String & ns, const String & stream) 
             visited_streams.emplace(stream_fullname, stream_type);
 
             std::vector<StorageID> source_table_ids;
-            std::optional<StorageID> target_table_id;
+            std::vector<StorageID> target_table_ids;
 
             if (const auto * storage_materialized_view = dynamic_cast<StorageMaterializedView *>(storage.get()))
             {
                 source_table_ids = get_source_table_ids(storage_materialized_view);
                 if (auto target_storage = storage_materialized_view->tryGetTargetTable())
-                    target_table_id = target_storage->getStorageID();
+                    target_table_ids.push_back(target_storage->getStorageID());
             }
             else if (const auto * storage_view = dynamic_cast<StorageView *>(storage.get()))
             {
                 source_table_ids = get_source_table_ids(storage_view);
+            }
+            else if (const auto * alert_storage = dynamic_cast<StorageAlert *>(storage.get()))
+            {
+                source_table_ids = get_source_table_ids(alert_storage);
+            }
+            else if (const auto * external_stream = dynamic_cast<StorageExternalStream *>(storage.get()))
+            {
+                /// For example, Splunk S2S external stream
+                if (const auto nested = std::dynamic_pointer_cast<StorageExternalStreamImpl>(external_stream->getNested()); nested)
+                    target_table_ids = nested->getTargetTables();
             }
 
             for (const auto & storage_id : source_table_ids)
@@ -140,16 +153,19 @@ void DependenciesHandler::loadStreams(const String & ns, const String & stream) 
                 dependencies->data_flow.push_back(std::make_shared<Relation>(source_fullname, "", stream_fullname, stream_type));
             }
 
-            if (target_table_id.has_value() && target_table_id.value() != storage->getStorageID())
+            for (const auto & target_table_id : target_table_ids)
             {
-                const auto & target_fullname = getFullName(target_table_id.value());
-                if (!visited_streams.contains(target_fullname))
-                    unvisited_streams.push_back(target_table_id.value());
+                if (target_table_id != storage->getStorageID())
+                {
+                    const auto & target_fullname = getFullName(target_table_id);
+                    if (!visited_streams.contains(target_fullname))
+                        unvisited_streams.push_back(target_table_id);
 
-                dependencies->dependencies.push_back(std::make_shared<Relation>(stream_fullname, stream_type, target_fullname, ""));
-                dependencies->data_flow.push_back(std::make_shared<Relation>(stream_fullname, stream_type, target_fullname, ""));
+                    dependencies->dependencies.push_back(std::make_shared<Relation>(stream_fullname, stream_type, target_fullname, ""));
+                    dependencies->data_flow.push_back(std::make_shared<Relation>(stream_fullname, stream_type, target_fullname, ""));
             }
         }
+    }
     }
 }
 
