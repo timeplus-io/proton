@@ -8,8 +8,6 @@
 #include <Cluster/Requests/GetAlertResponse.h>
 #include <Cluster/Requests/CreateAlertRequest.h>
 #include <Cluster/Requests/CreateAlertResponse.h>
-#include <Cluster/Requests/GetUserDefinedFunctionRequest.h>
-#include <Cluster/Requests/GetUserDefinedFunctionResponse.h>
 #include <Cluster/Protocol/ExistsOperation.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
@@ -168,15 +166,14 @@ BlockIO InterpreterCreateAlertQuery::execute()
         exists_op,
         current_context->getUserName(),
         version,
-        metastore.nodeID(), 
+        metastore.nodeID(),
         timeout_ms,
         /*request_version=*/1);
 
     auto mutable_context = Context::createCopy(current_context);
     auto desc_ptr = std::make_shared<cluster::protocol::AlertDescriptor>(create_alert_req->data().desc);
 
-    /// Create the storage for (full) validation.
-    std::ignore = StorageAlert(StorageID(database, alert_name), desc_ptr, StorageAlert::ValidationLevel::Full, mutable_context);
+    StorageAlert::validateSelectQuery(desc_ptr->select_query, false, mutable_context);
 
     auto create_alert_resp = metastore.createAlert(std::move(create_alert_req));
     if (create_alert_resp->hasError())

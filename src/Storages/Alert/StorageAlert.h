@@ -8,6 +8,9 @@
 
 #include <boost/smart_ptr/atomic_shared_ptr.hpp>
 
+#include <condition_variable>
+#include <mutex>
+
 namespace DB
 {
 
@@ -61,6 +64,8 @@ public:
     StorageAlert(StorageID, cluster::protocol::AlertDescriptorPtr, ValidationLevel, ContextMutablePtr);
     ~StorageAlert() override;
 
+    static void validateSelectQuery(const std::string & select_query, bool quick, const ContextMutablePtr & context_);
+
     static constexpr auto name = "StorageAlert";
     std::string getName() const override { return name; }
 
@@ -85,8 +90,6 @@ private:
         Stopped = 5,
     };
 
-    void validateSelectQuery(bool quick);
-
     QueryPipeline buildQueryPipelineImpl(ASTPtr inner_query);
 
     void checkDependencies();
@@ -106,6 +109,9 @@ private:
     ShardSNs recover() noexcept;
     void recoverFromCheckpoints();
 
+    int schedule();
+    int doUnscheduleUnlocked(bool shutdown);
+
     static constexpr size_t internal_recheck_interval_ms = 100;
 
     cluster::protocol::AlertDescriptorPtr desc;
@@ -117,11 +123,11 @@ private:
     StoragePtr storage_udf;
     boost::atomic_shared_ptr<BlockIO> io;
     std::vector<std::shared_ptr<Streaming::ISource>> pipeline_sources;
-    ThreadFromGlobalPool executor;
 
+    /// flags for startup/shutdown methods called only once
     std::atomic_flag started;
     std::atomic_flag stopped;
-    std::atomic_flag shut;
+
     std::atomic<Stage> pipeline_stage{Stage::Unknown};
 
     std::mutex pipeline_exception_mutux;
@@ -133,6 +139,27 @@ private:
 
     std::atomic_int64_t last_throttled_ts{-1};
     Metrics metrics;
+
+    enum class SchedulingStatus : uint8_t
+    {
+        Unscheduled = 0,
+        Scheduled = 1,
+        Unscheduling = 2,
+        Shutdown = 3,
+    };
+
+    mutable std::mutex scheduling_mutex;
+    SchedulingStatus scheduling_status{SchedulingStatus::Unscheduled};
+    std::optional<ThreadFromGlobalPool> executor;
+    std::condition_variable executor_status_cv;
+
+    /// Set false to stop background execution
+    std::atomic_bool running{false};
+
+    /// Whether background executing run() complete
+    mutable std::mutex background_execution_mutex;
+    bool background_execution_complete{true};
+    std::condition_variable background_execution_cv;
 
     LoggerPtr logger;
 };
