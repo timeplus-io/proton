@@ -42,10 +42,16 @@ namespace ErrorCodes
 {
 extern const int UNEXPECTED_EXPRESSION;
 extern const int ICEBERG_CATALOG_ERROR;
+extern const int NOT_IMPLEMENTED;
 }
 
 namespace ExternalStream
 {
+
+namespace
+{
+constexpr int32_t manifest_entry_status_deleted = 2;
+}
 
 class IcebergSource::KeysIterator::Impl
 {
@@ -123,10 +129,18 @@ private:
         auto enc = avro::jsonEncoder(schema);
         while (manifest_reader.read(manifest))
         {
+            if (manifest.status == manifest_entry_status_deleted)
+            {
+                LOG_INFO(logger, "Skipped DELETED manifest entry path={}", manifest.data_file.file_path);
+                continue;
+            }
+
             if (manifest.data_file.content != Apache::Iceberg::DataFileContent::Data)
             {
-                LOG_INFO(logger, "Skipped data_file content={} path={}", manifest.data_file.content, manifest.data_file.file_path);
-                continue;
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Iceberg tables with row-level deletes are not supported yet (delete file: {})",
+                    manifest.data_file.file_path);
             }
 
             if (!boost::iequals(manifest.data_file.file_format, "parquet"))

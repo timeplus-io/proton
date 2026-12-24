@@ -48,17 +48,6 @@ REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "../../.."))
 ICEBERG_NAMESPACE = "iceberg_read"
 MINIO_REGION = "us-east-1"
 
-# Remove these skips when implementing the #1271 fix.
-_SKIP_1271_DELETES = (
-    "Skipped until #1271 is fixed: Iceberg row-level deletes / DELETED "
-    "manifest entries are not handled yet"
-)
-_SKIP_1271_V3 = (
-    "Skipped until #1271 is fixed: Iceberg format-version 3 / deletion "
-    "vectors are not handled yet"
-)
-
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -454,7 +443,6 @@ def test_v2_append_baseline(started_cluster, spark):
     assert _query_rows(node, table) == ["1\ta", "2\tb"]
 
 
-@pytest.mark.skip(reason=_SKIP_1271_DELETES)
 def test_v2_copy_on_write_delete(started_cluster, spark):
     """A copy-on-write delete must not scan the DELETED old data file (#1271)."""
     table = "v2_cow_delete"
@@ -480,7 +468,6 @@ def test_v2_copy_on_write_delete(started_cluster, spark):
     _assert_rows_or_clear_unsupported(node, table, ["2\tb"])
 
 
-@pytest.mark.skip(reason=_SKIP_1271_DELETES)
 def test_v2_copy_on_write_update(started_cluster, spark):
     """A copy-on-write update must not scan both versions of the rewritten file."""
     table = "v2_cow_update"
@@ -507,7 +494,6 @@ def test_v2_copy_on_write_update(started_cluster, spark):
     _assert_rows_or_clear_unsupported(node, table, ["1\tupdated", "2\tb"])
 
 
-@pytest.mark.skip(reason=_SKIP_1271_DELETES)
 def test_v2_merge_on_read_position_delete(started_cluster, spark):
     """Position delete files must be applied or explicitly rejected (#1271)."""
     table = "v2_mor_position_delete"
@@ -534,7 +520,6 @@ def test_v2_merge_on_read_position_delete(started_cluster, spark):
     _assert_rows_or_clear_unsupported(node, table, ["2\tb"])
 
 
-@pytest.mark.skip(reason=_SKIP_1271_DELETES)
 def test_v2_merge_on_read_equality_delete(started_cluster, spark):
     """Equality delete files must be applied or explicitly rejected (#1271)."""
     if not _supports_equality_delete_writer(spark):
@@ -603,7 +588,6 @@ def test_v3_append_only(started_cluster, spark):
     _assert_rows_or_clear_unsupported(node, table, ["1\ta", "2\tb"])
 
 
-@pytest.mark.skip(reason=_SKIP_1271_V3)
 def test_v3_deletion_vector(started_cluster, spark):
     """v3 deletion vectors must be applied or rejected with a clear error (#1271)."""
     _, _, runtime_version = _spark_iceberg_config()
