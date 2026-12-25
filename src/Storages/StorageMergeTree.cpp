@@ -114,7 +114,6 @@ StorageMergeTree::StorageMergeTree(
     DatabaseCatalog::instance().addStoragePolicyInUse(getStorageID(), getStoragePolicy());
     /// proton: ends
 
-
     is_virtual_storage = false;
 
     reader = std::make_unique<MergeTreeDataSelectExecutor>(*this);
@@ -1048,7 +1047,10 @@ std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMerge(
                 backoff_until - static_cast<UInt64>(time(nullptr)));
     }
     /// proton : ends
-    else if (partition_id.empty())
+    /// proton: starts. Only FINAL merges a whole partition in one go; OPTIMIZE PARTITION
+    /// without FINAL goes through the merge selector so its size and part-count limits apply.
+    else if (partition_id.empty() || !final)
+    /// proton: ends
     {
         UInt64 max_source_parts_size = merger_mutator->getMaxSourcePartsSizeForMerge();
         bool merge_with_ttl_allowed = getTotalMergesWithTTLInMergeList() < data_settings->max_number_of_merges_with_ttl_in_pool;
@@ -1058,6 +1060,12 @@ std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMerge(
         /// possible.
         if (max_source_parts_size > 0)
         {
+            /// proton: starts
+            std::optional<MergeTreeDataMergerMutator::PartitionIdsHint> partitions_hint;
+            if (!partition_id.empty())
+                partitions_hint.emplace(MergeTreeDataMergerMutator::PartitionIdsHint{partition_id});
+            /// proton: ends
+
             select_decision = merger_mutator->selectPartsToMerge(
                 future_part,
                 aggressive,
@@ -1065,7 +1073,8 @@ std::shared_ptr<MergeMutateSelectedEntry> StorageMergeTree::selectPartsToMerge(
                 can_merge,
                 merge_with_ttl_allowed,
                 txn,
-                out_disable_reason);
+                out_disable_reason,
+                partitions_hint ? &*partitions_hint : nullptr);
         }
         else if (out_disable_reason)
             *out_disable_reason = "Current value of max_source_parts_size is zero";

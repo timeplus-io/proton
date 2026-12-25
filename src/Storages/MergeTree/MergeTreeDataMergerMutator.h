@@ -94,8 +94,9 @@ public:
         const MergeTreeTransactionPtr & txn,
         String * out_disable_reason = nullptr,
         /// proton: starts
-        const StoragePolicyPtr & storage_policy_snapshot = {}) const;
-        /// proton: ends
+        const StoragePolicyPtr & storage_policy_snapshot = {},
+        bool ignore_volumes_with_disabled_merges = false) const;
+    /// proton: ends
 
     /// The third step of selecting parts to merge: takes ranges that we can merge, and selects parts that we want to merge
     SelectPartsDecision selectPartsToMergeFromRanges(
