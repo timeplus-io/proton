@@ -129,7 +129,16 @@ SelectPartsDecision MergeTreeDataMergerMutator::selectPartsToMerge(
         return SelectPartsDecision::CANNOT_SELECT;
     }
 
-    MergeSelectingInfo info = getPossibleMergeRanges(data_parts, can_merge_callback, txn, out_disable_reason);
+    /// proton: starts. Only a manual OPTIMIZE that names a partition (aggressive + hint) may
+    /// compact prefer_not_to_merge volumes without FINAL; plain OPTIMIZE keeps skipping them.
+    MergeSelectingInfo info = getPossibleMergeRanges(
+        data_parts,
+        can_merge_callback,
+        txn,
+        out_disable_reason,
+        /*storage_policy_snapshot=*/{},
+        /*ignore_volumes_with_disabled_merges=*/aggressive && partitions_hint);
+    /// proton: ends
 
     if (info.parts_selected_precondition == 0)
     {
@@ -347,8 +356,9 @@ MergeTreeDataMergerMutator::MergeSelectingInfo MergeTreeDataMergerMutator::getPo
     const MergeTreeTransactionPtr & txn,
     String * out_disable_reason,
     /// proton: starts
-    const StoragePolicyPtr & storage_policy_snapshot) const
-    /// proton: ends
+    const StoragePolicyPtr & storage_policy_snapshot,
+    bool ignore_volumes_with_disabled_merges) const
+/// proton: ends
 {
     MergeSelectingInfo res;
 
@@ -361,7 +371,9 @@ MergeTreeDataMergerMutator::MergeSelectingInfo MergeTreeDataMergerMutator::getPo
     /// proton: ends
     /// Volumes with stopped merges are extremely rare situation.
     /// Check it once and don't check each part (this is bad for performance).
-    bool has_volumes_with_disabled_merges = storage_policy->hasAnyVolumeWithDisabledMerges();
+    /// proton: starts
+    bool has_volumes_with_disabled_merges = !ignore_volumes_with_disabled_merges && storage_policy->hasAnyVolumeWithDisabledMerges();
+    /// proton: ends
 
     const String * prev_partition_id = nullptr;
     /// Previous part only in boundaries of partition frame
