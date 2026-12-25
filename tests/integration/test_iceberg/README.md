@@ -23,10 +23,10 @@ Files in this directory:
   generated config for the tests.
 
 > **Pending fixes:** The regression tests for
-> [#1270](https://github.com/timeplus-io/proton/issues/1270) and
-> [#1271](https://github.com/timeplus-io/proton/issues/1271) are currently
+> [#1270](https://github.com/timeplus-io/proton/issues/1270) are currently
 > marked with `@pytest.mark.skip`. Remove those skip markers when implementing
-> the fixes. The v2/v3 append baseline tests remain active.
+> the fix. The v2/v3 append baseline tests and the #1271 read tests remain
+> active.
 
 ## Prerequisites (one-time setup)
 
@@ -236,9 +236,8 @@ ICEBERG_TEST_EXTERNAL=1 pytest -s --timeout=900 test_iceberg
   Keep assertions on semantic outcomes (returned rows, manifest entry
   status/content, header metadata).
 - Preserve the skip guards for optional runtime features (v3 tables,
-  deletion vectors, equality-delete writer). Remove the `#1270` / `#1271`
-  pending-fix skip markers in `test_sink.py` and `test_read.py` when those
-  issues are fixed.
+  deletion vectors, equality-delete writer). Remove the `#1270`
+  pending-fix skip markers in `test_sink.py` when that issue is fixed.
 - Keep temporary runtime files under the repo's `tmp/` directory (for example
   `tmp/iceberg-proton/`, `tmp/spark-warehouse-iceberg-read/`), never `/tmp`.
 - Update this README when you change services, ports, config generation,

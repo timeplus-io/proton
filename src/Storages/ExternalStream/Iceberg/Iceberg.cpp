@@ -28,6 +28,7 @@ namespace ErrorCodes
 extern const int ICEBERG_CATALOG_ERROR;
 extern const int ILLEGAL_COLUMN;
 extern const int INVALID_SETTING_VALUE;
+extern const int NOT_IMPLEMENTED;
 extern const int UNSUPPORTED;
 }
 
@@ -44,6 +45,25 @@ void updateFormatFactorySettings(FormatFactorySettings & settings, const Context
     }
 }
 
+bool hasRowLevelDeletes(const Apache::Iceberg::Snapshot & snapshot)
+{
+    const auto isPositive = [](const String & value) {
+        if (value.empty())
+            return false;
+        try
+        {
+            return std::stoll(value) > 0;
+        }
+        catch (...)
+        {
+            /// Unknown/malformed counter: be conservative instead of silently returning deleted rows.
+            return true;
+        }
+    };
+
+    return isPositive(snapshot.summary.total_delete_files) || isPositive(snapshot.summary.total_position_deletes)
+        || isPositive(snapshot.summary.total_equality_deletes);
+}
 }
 
 namespace ExternalStream
@@ -197,7 +217,24 @@ Pipe Iceberg::read(
     size_t num_streams)
 {
     auto table_metadata = getTableMetadata();
+
+    if (table_metadata.getFormatVersion() >= 3)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Iceberg format-version {} is not supported yet", table_metadata.getFormatVersion());
+
+    if (hasRowLevelDeletes(table_metadata.getCurrentSnapshot()))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Iceberg tables with row-level deletes are not supported yet");
+
     auto manifest_lists = fetchManifestList(table_metadata, s3_configuration, logger);
+
+    for (const auto & manifest_list : manifest_lists)
+    {
+        if (manifest_list.content != 0)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Iceberg tables with row-level deletes are not supported yet (manifest {} has content {})",
+                manifest_list.manifest_path,
+                manifest_list.content);
+    }
 
     auto header = storage_snapshot->getSampleBlockForColumns(column_names);
 
