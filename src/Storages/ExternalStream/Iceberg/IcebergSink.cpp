@@ -372,7 +372,7 @@ void IcebergSink::commit()
 
 void IcebergSink::writeManifestList() const
 {
-    const auto & current_manifest_list = manifest_lists.back();
+    const auto & current_manifest_list = manifest_lists.front();
 
     BlobStorageLogWriterPtr blob_log = nullptr;
     if (auto blob_storage_log = context->getBlobStorageLog())
@@ -396,7 +396,7 @@ void IcebergSink::writeManifestList() const
     file_metadata.reserve(5);
     file_metadata["format-version"] = fmt::format("{}", metadata.getFormatVersion());
     file_metadata["snapshot-id"] = fmt::format("{}", current_manifest_list.added_snapshot_id);
-    file_metadata["parent-snapshot-id"] = "null";
+    file_metadata["parent-snapshot-id"] = metadata.getSnapshotID() > 0 ? fmt::format("{}", metadata.getSnapshotID()) : "null";
     file_metadata["sequence-number"] = fmt::format("{}", current_manifest_list.sequence_number);
     file_metadata["iceberg.schema"] = Apache::Iceberg::AvroSchemas::MANIFEST_LIST_ICEBERG;
 
@@ -425,7 +425,7 @@ void IcebergSink::generateManifestList(const UUID & commit_uuid, int64_t snapsho
 
     Apache::Iceberg::ManifestList manifest_list;
     manifest_list.manifest_path = current_manifest_uri;
-    manifest_list.manifest_length = write_buf->count(); /// FIXME
+    manifest_list.manifest_length = current_manifest_length;
     manifest_list.sequence_number = sequence_number;
     manifest_list.min_sequence_number = sequence_number;
     manifest_list.added_snapshot_id = snapshot_id;
@@ -444,7 +444,7 @@ void IcebergSink::generateManifestList(const UUID & commit_uuid, int64_t snapsho
     manifest_lists.push_front(std::move(manifest_list));
 }
 
-void IcebergSink::writeManifest() const
+void IcebergSink::writeManifest()
 {
     BlobStorageLogWriterPtr blob_log = nullptr;
     if (auto blob_storage_log = context->getBlobStorageLog())
@@ -486,6 +486,7 @@ void IcebergSink::writeManifest() const
     file_writer.flush();
     file_writer.close();
     buf.finalize();
+    current_manifest_length = buf.count();
 }
 
 void IcebergSink::generateManifest(const UUID & commit_uuid)

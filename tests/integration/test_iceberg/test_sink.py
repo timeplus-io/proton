@@ -41,13 +41,6 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 ICEBERG_NAMESPACE = "iceberg_test"
 ICEBERG_TABLE = "sink_test"
 
-# Remove these skips when implementing the #1270 fix.
-_SKIP_1270 = (
-    "Skipped until #1270 is fixed: Iceberg sink manifest list metadata "
-    "is not correct yet"
-)
-
-
 # ---------------------------------------------------------------------------
 # Cluster fixture
 # ---------------------------------------------------------------------------
@@ -430,7 +423,6 @@ def test_iceberg_sink_conflict_retry(started_cluster):
         proxy.stop()
 
 
-@pytest.mark.skip(reason=_SKIP_1270)
 def test_iceberg_sink_manifest_length_matches_manifest_object(started_cluster):
     """manifest_length must be the size of the manifest file, not the data file (#1270)."""
     node = started_cluster.instances["node1"]
@@ -457,7 +449,6 @@ def test_iceberg_sink_manifest_length_matches_manifest_object(started_cluster):
         )
 
 
-@pytest.mark.skip(reason=_SKIP_1270)
 def test_iceberg_sink_manifest_list_header_metadata(started_cluster):
     """Manifest list header must describe the snapshot being committed (#1270)."""
     node = started_cluster.instances["node1"]

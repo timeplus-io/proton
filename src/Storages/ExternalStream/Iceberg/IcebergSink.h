@@ -59,7 +59,7 @@ private:
     void writeManifestList() const;
 
     void generateManifest(const UUID & commit_uuid);
-    void writeManifest() const;
+    void writeManifest();
 
     /// Refresh table metadata and manifest list
     void refreshTableState();
@@ -103,6 +103,7 @@ private:
     String current_manifest_uri;
 
     Apache::Iceberg::Manifest current_manifest;
+    size_t current_manifest_length{0};
 
     ContextPtr context;
     LoggerPtr logger;

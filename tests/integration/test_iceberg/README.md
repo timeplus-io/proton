@@ -22,12 +22,6 @@ Files in this directory:
 - `local-proton.sh` — starts/stops the locally compiled Proton binary with a
   generated config for the tests.
 
-> **Pending fixes:** The regression tests for
-> [#1270](https://github.com/timeplus-io/proton/issues/1270) are currently
-> marked with `@pytest.mark.skip`. Remove those skip markers when implementing
-> the fix. The v2/v3 append baseline tests and the #1271 read tests remain
-> active.
-
 ## Prerequisites (one-time setup)
 
 - Docker Desktop running (for MinIO and the Iceberg REST catalog).
