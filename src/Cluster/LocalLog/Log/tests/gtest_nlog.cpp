@@ -1,7 +1,9 @@
 #include <Cluster/Base/ByteVector.h>
 #include <Cluster/Common/Constants.h>
 #include <Cluster/LocalLog/Indexes/EpochSequenceIndex.h>
+#include <Cluster/LocalLog/Indexes/SequencePosition.h>
 #include <Cluster/LocalLog/Log/Log.h>
+#include <Cluster/LocalLog/Log/LogSegment.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -20,6 +22,8 @@
 #include <Common/SipHash.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
+
+#include <fstream>
 
 #include <gtest/gtest.h>
 
@@ -956,4 +960,252 @@ TEST_F(LogTestFixture, AppendBatchAndMultipleFetchBack)
     ASSERT_TRUE(fetch_times >= 9);
     ASSERT_EQ(fetched_count, n);
 }
+
+cluster::ByteVector makeEntryData(int64_t sn)
+{
+    auto block = createBlock(static_cast<size_t>(sn), 64, 1612286044 + sn);
+    auto entry = createEntry(block, /*compress=*/false);
+    entry->sn = sn;
+    return entry->serialize(/*version_=*/1);
+}
+
+/// Recovery of a torn/regressed tail: the fix must keep the contiguous high-sn prefix and report
+/// next_sn = last_good + 1 >= base_sn, so the loglet cannot invert and the cut never overshoots EOF.
+class NLogCorruptTailFixture : public ::testing::Test
+{
+protected:
+    static constexpr int64_t base_sn = 1000;
+    static constexpr uint64_t seg_id = 8;
+
+    void SetUp() override
+    {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir);
+        config = std::make_shared<cluster::nlog::LogConfig>();
+        config->preallocate = false;
+    }
+
+    void TearDown() override
+    {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+
+    /// Write a fresh segment with contiguous good entries [base_sn, base_sn + count) and remember its
+    /// on-disk size (the healthy prefix recovery must preserve).
+    void writeGoodPrefix(int count)
+    {
+        cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/false);
+        for (int i = 0; i < count; ++i)
+            ASSERT_FALSE(seg.append(makeEntryData(base_sn + i)).hasError());
+
+        seg.flush(/*incremental=*/false);
+        seg_file = seg.filename();
+        good_size = seg.size();
+    }
+
+    /// Append raw bytes past the flushed prefix -- the torn/spurious tail an unclean restart leaves.
+    void appendRawTail(const void * data, size_t n)
+    {
+        std::ofstream out(seg_file, std::ios::binary | std::ios::app);
+        ASSERT_TRUE(out.is_open());
+        out.write(static_cast<const char *>(data), static_cast<std::streamsize>(n));
+        out.flush();
+        ASSERT_TRUE(out.good());
+    }
+
+    fs::path dir = "tmp/nativelog/test_corrupt_tail/";
+    fs::path seg_file;
+    uint64_t good_size = 0;
+    cluster::nlog::LogConfigPtr config;
+    LoggerPtr logger = getLogger("gtest_nlog_corrupt_tail");
+};
+
+/// A zeroed torn tail -- the exact production shape (prefix_length=0 parses as a 4-byte sn=0 entry,
+/// then read-after-eof) that collapsed next_sn to 0. recover() drops it and restores next_sn.
+TEST_F(NLogCorruptTailFixture, RecoverKeepsContiguousPrefix)
+{
+    writeGoodPrefix(/*count=*/6);
+    const std::vector<char> zeros(25, '\0');
+    appendRawTail(zeros.data(), zeros.size());
+
+    cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/true);
+    auto size_before = seg.size();
+
+    auto recovered = seg.recover(cluster::nlog::SequencePosition{base_sn, /*file_position_=*/0});
+    ASSERT_FALSE(recovered.hasError());
+
+    /// next_sn is one past the last contiguous good entry -- never the spurious sn=0, never < base_sn.
+    EXPECT_EQ(recovered.result.first, base_sn + 6);
+    EXPECT_GE(recovered.result.first, seg.baseSequence());
+    EXPECT_GT(recovered.result.second, 0u);
+    EXPECT_LT(seg.size(), size_before);
+
+    /// A re-read after truncation stays clean and non-inverted.
+    auto next_sn = seg.readNextSequence(/*start_position=*/0, /*start_sn=*/base_sn);
+    EXPECT_EQ(next_sn, base_sn + 6);
+    EXPECT_GE(next_sn, seg.baseSequence());
+}
+
+/// A fully-valid but regressed low-sn tail (the on-disk shape a prior unfixed run's inversion left
+/// behind) is dropped: only the sn-monotonicity check (not a parse error) can catch it.
+TEST_F(NLogCorruptTailFixture, RecoverDropsNonZeroRegressedTail)
+{
+    writeGoodPrefix(/*count=*/3);
+    const auto regressed = makeEntryData(5);
+    appendRawTail(regressed.data(), regressed.size());
+
+    cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/true);
+    auto size_before = seg.size();
+
+    auto recovered = seg.recover(cluster::nlog::SequencePosition{base_sn, /*file_position_=*/0});
+    ASSERT_FALSE(recovered.hasError());
+    EXPECT_EQ(recovered.result.first, base_sn + 3);
+    EXPECT_GE(recovered.result.first, seg.baseSequence());
+    EXPECT_GT(recovered.result.second, 0u);
+    EXPECT_LT(seg.size(), size_before);
+}
+
+/// A partial tail too short to parse (an interrupted write) throws read-after-eof: the size-mismatch
+/// path keeps the contiguous prefix and drops the stub.
+TEST_F(NLogCorruptTailFixture, RecoverDropsPartialTailThatThrows)
+{
+    writeGoodPrefix(/*count=*/3);
+    const char stub[2] = {'\x7f', '\x7f'}; /// shorter than the 4-byte prefix length -> parse throws
+    appendRawTail(stub, sizeof(stub));
+
+    cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/true);
+    auto size_before = seg.size();
+
+    auto recovered = seg.recover(cluster::nlog::SequencePosition{base_sn, /*file_position_=*/0});
+    ASSERT_FALSE(recovered.hasError());
+    EXPECT_EQ(recovered.result.first, base_sn + 3);
+    EXPECT_GE(recovered.result.first, seg.baseSequence());
+    EXPECT_GT(recovered.result.second, 0u);
+    EXPECT_LT(seg.size(), size_before);
+}
+
+/// A tail with an intact 4-byte prefix length but a truncated metadata region (the write was cut
+/// mid-varint): parsing throws part-way through the header, same read-error path as a sub-prefix stub
+/// but with the break at a later offset. recover() keeps the prefix and drops the partial header.
+TEST_F(NLogCorruptTailFixture, RecoverDropsTruncatedMetadata)
+{
+    writeGoodPrefix(/*count=*/3);
+    /// 6 bytes = the full 4-byte prefix length + 2 metadata bytes, so the prefix parses (declaring a
+    /// large entry) but a metadata varint read runs past EOF and throws.
+    const auto full = makeEntryData(base_sn + 3);
+    ASSERT_GT(full.size(), 6u);
+    appendRawTail(full.data(), 6);
+
+    cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/true);
+    auto size_before = seg.size();
+
+    auto recovered = seg.recover(cluster::nlog::SequencePosition{base_sn, /*file_position_=*/0});
+    ASSERT_FALSE(recovered.hasError());
+    EXPECT_EQ(recovered.result.first, base_sn + 3);
+    EXPECT_GE(recovered.result.first, seg.baseSequence());
+    EXPECT_GT(recovered.result.second, 0u);
+    EXPECT_LT(seg.size(), size_before);
+}
+
+/// A healthy contiguous segment is never mistaken for corruption: next_sn = last + 1, nothing trimmed.
+TEST_F(NLogCorruptTailFixture, RecoverHealthySegmentUnchanged)
+{
+    writeGoodPrefix(/*count=*/3);
+
+    cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/true);
+    auto size_before = seg.size();
+
+    auto recovered = seg.recover(cluster::nlog::SequencePosition{base_sn, /*file_position_=*/0});
+    ASSERT_FALSE(recovered.hasError());
+    EXPECT_EQ(recovered.result.first, base_sn + 3);
+    EXPECT_EQ(recovered.result.second, 0u);
+    EXPECT_EQ(seg.size(), size_before);
+}
+
+/// A torn write that persisted an entry's metadata prefix but not its full body: metadata_only
+/// parsing succeeds and the sn is contiguous, yet the declared size runs past EOF. recover() must cut
+/// at the torn entry's start and shrink the file -- never trust the declared size and ftruncate the
+/// segment LARGER than it is (which would retain the corruption and grow the file).
+TEST_F(NLogCorruptTailFixture, RecoverDropsTornBodyWithIntactMetadata)
+{
+    writeGoodPrefix(/*count=*/3);
+    /// Entry sn=1003 (contiguous) with the last 20 body bytes dropped: the metadata prefix stays
+    /// intact and declares the full size, while the bytes on disk fall short.
+    const auto full = makeEntryData(base_sn + 3);
+    ASSERT_GT(full.size(), 40u);
+    appendRawTail(full.data(), full.size() - 20);
+
+    cluster::nlog::LogSegment seg(dir, seg_id, base_sn, config, logger, /*file_already_exists=*/true);
+    auto size_before = seg.size();
+    ASSERT_GT(size_before, good_size);
+
+    auto recovered = seg.recover(cluster::nlog::SequencePosition{base_sn, /*file_position_=*/0});
+    ASSERT_FALSE(recovered.hasError());
+
+    /// next_sn is one past the last fully-present entry (1002); the torn 1003 stub is dropped.
+    EXPECT_EQ(recovered.result.first, base_sn + 3);
+    EXPECT_GE(recovered.result.first, seg.baseSequence());
+    EXPECT_GT(recovered.result.second, 0u);
+    /// The file shrinks back to the good prefix -- it must NOT grow past its original size.
+    EXPECT_EQ(seg.size(), good_size);
+    EXPECT_LT(seg.size(), size_before);
+}
+
+/// The fetch byte budget is honored (advisory, always making progress by returning at least one
+/// entry): a multi-entry backlog is drained in several calls instead of being returned in one batch.
+TEST_F(LogTestFixture, FetchHonorsByteBudget)
+{
+    constexpr size_t count = 100;
+    int64_t event_timestamp = 1612286044;
+    cluster::EntryPtrs entries;
+    entries.reserve(count);
+
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto block = createBlock(i, data_size, event_timestamp + i);
+        auto entry = createEntry(block, false);
+        entry->sn = cluster::Constants::LogStartSN + i;
+        entries.push_back(std::move(entry));
+    }
+
+    ASSERT_FALSE(log->append(entries).hasError());
+
+    const size_t entry_bytes = entries.front()->serializedSize();
+    ASSERT_GT(entry_bytes, 0u);
+    const size_t budget = entry_bytes * 4;
+
+    size_t fetched_count = 0;
+    size_t fetch_calls = 0;
+    Int64 next_start_sn = cluster::Constants::LogStartSN;
+    while (fetched_count < count)
+    {
+        auto fetch_result
+            = log->fetch(next_start_sn, /*max_size=*/budget, /*max_wait_ms=*/0, {}, cluster::FetchIsolation::LogEnd);
+        ASSERT_FALSE(fetch_result.hasError());
+        const auto & batch = fetch_result.result.entries;
+        ASSERT_FALSE(batch.empty());
+
+        size_t batch_bytes = 0;
+        for (const auto & entry : batch)
+            batch_bytes += entry->serializedSize();
+        for (size_t i = 0; i < batch.size(); ++i)
+            EXPECT_EQ(batch[i]->sn, next_start_sn + static_cast<Int64>(i));
+
+        /// Advisory budget: the batch may exceed max_size only by the last entry that crossed it.
+        EXPECT_LE(batch_bytes, budget + batch.back()->serializedSize());
+        /// A tight budget must split the backlog into multiple fetches.
+        EXPECT_LT(batch.size(), count);
+
+        fetched_count += batch.size();
+        next_start_sn = fetch_result.result.fetch_hint.sn;
+        ++fetch_calls;
+    }
+
+    EXPECT_EQ(fetched_count, count);
+    EXPECT_EQ(next_start_sn, static_cast<Int64>(cluster::Constants::LogStartSN) + static_cast<Int64>(count));
+    EXPECT_GT(fetch_calls, 1u);
+}
+
 }

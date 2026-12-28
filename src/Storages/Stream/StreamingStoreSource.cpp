@@ -65,7 +65,7 @@ StreamingStoreSource::StreamingStoreSource(
         auto nlog_reader = std::make_unique<StreamingBlockReaderNativeLog>(
             sn,
             /*max_wait_ms_=*/record_consume_timeout_ms,
-            /*max_bytes_=*/record_consume_batch_count * 8192,
+            /*max_bytes_=*/record_consume_batch_count * 8192ull,
             /*queued_max_bytes_=*/fetch_buffer_size,
             /*stream_shard_=*/stream_shard_store_->streamShard(),
             /*storage=*/&stream_shard_store_->storageStream(),

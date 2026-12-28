@@ -125,16 +125,17 @@ int64_t LogSegment::readNextSequence(uint64_t start_position, int64_t start_sn) 
     return next_sn;
 }
 
-/// \return {next_sn, last_entry_offset} pair and carry back if the tail entry is corrupted
+/// \return {next_sn, valid_end_offset}, where valid_end_offset is the end of the last contiguous
+/// valid entry (i.e. the truncation point when \p corrupted is carried back true).
 std::pair<int64_t, uint64_t>
 LogSegment::readNextSequenceAndCheckCorruption(uint64_t start_position, int64_t start_sn, bool & corrupted) const
 {
-    assert(start_sn >= base_sn);
+    chassert(start_sn >= base_sn);
 
     auto log_size = log->size();
     if (log_size == 0)
     {
-        assert(start_sn == base_sn);
+        chassert(start_sn == base_sn);
         return {base_sn, 0};
     }
 
@@ -154,62 +155,80 @@ LogSegment::readNextSequenceAndCheckCorruption(uint64_t start_position, int64_t 
 
     int64_t read_log_entries = 0;
     uint64_t read_bytes = 0;
-    int64_t last_sn = start_sn;
+    /// Scan the contiguous valid prefix and stop at the first entry that is not a fully-present
+    /// continuation. Two torn shapes end the prefix: a regressed sn (a zeroed/torn tail deserializes
+    /// into a bogus low sn -- production observed sn=0), or an intact metadata prefix whose declared
+    /// size runs past EOF (a torn body -- metadata_only parsing never reads the body, so it parses
+    /// clean). Either would invert the segment or overshoot EOF, so next_sn stops at the last valid
+    /// entry. The scan advances strictly contiguously, so the cut point is always valid_end_offset.
+    int64_t last_valid_sn = start_sn - 1;
     uint64_t last_epoch = 0;
-    uint64_t last_entry_start_offset = start_position;
-    uint64_t last_entry_size = 0;
+    uint64_t valid_end_offset = start_position;
+    const char * corruption_reason = "none";
 
     try
     {
         file_log_entries->applyLogEntryMetadata(
             [&](cluster::EntryPtr entry, uint64_t entry_start_offset) {
-                last_epoch = 1; ///  always use epoch 1
-                last_sn = entry->sn;
-                last_entry_start_offset = entry_start_offset;
-                last_entry_size = entry->serializedSize();
+                if (entry->sn != last_valid_sn + 1)
+                {
+                    corruption_reason = "sn_regression";
+                    return true;
+                }
 
-                /// Since we would like to have the last batch's next sn, we always return false
-                /// until it reaches the end of file
+                /// entry_start_offset < log_size holds (the scan only visits offsets below EOF), so the
+                /// subtraction can't underflow -- and phrasing it this way avoids overflowing the sum
+                /// when a corrupt entry reports a huge serializedSize().
+                auto entry_size = entry->serializedSize();
+                if (entry_size > log_size - entry_start_offset)
+                {
+                    corruption_reason = "declared_size_past_eof";
+                    return true;
+                }
+
+                last_valid_sn = entry->sn;
+                last_epoch = 1; ///  always use epoch 1
+                valid_end_offset = entry_start_offset + entry_size;
+
                 read_log_entries += 1;
-                read_bytes += last_entry_size;
+                read_bytes += entry_size;
                 return false;
             },
             {});
     }
     catch (const DB::Exception & e)
     {
-        /// Usually there are 2 exceptions : DB::ErrorCodes::CANNOT_READ_ALL_DATA and ATTEMPT_TO_READ_AFTER_EOF
+        /// A torn tail throws mid-entry (CANNOT_READ_ALL_DATA / ATTEMPT_TO_READ_AFTER_EOF); valid_end_offset
+        /// stays at the last valid entry and the partial bytes past it are truncated below.
+        corruption_reason = "read_error";
         LOG_ERROR(logger, "Detected log corruption, error={}, trace={}", e.message(), e.getStackTraceString());
     }
 
-    assert((read_log_entries == 0 && start_sn == last_sn) || (read_log_entries > 0 && read_log_entries + start_sn == last_sn + 1));
+    /// next_sn is one past the last contiguous valid entry, so next_sn >= start_sn >= base_sn: the
+    /// recovery path can never invert the segment, and the cut (valid_end_offset) never overshoots EOF.
+    const int64_t next_sn = last_valid_sn + 1;
+    chassert(next_sn >= base_sn);
 
-    corrupted = last_entry_start_offset + last_entry_size != log_size;
+    /// A short tail (the last valid entry does not reach EOF) means a torn/spurious tail follows it.
+    corrupted = valid_end_offset != log_size;
 
     if (corrupted)
-    {
         LOG_WARNING(
             logger,
             "End of calculating log next sn for {}, elapsed={}ms, read_log_entries={}, read_bytes={}, start_sn={}, "
-            "next_sn={} last_epoch={} log_size={} expected_log_size={} last_entry_size={} last_entry_start_offset={} corrupted={}",
+            "next_sn={} last_epoch={} log_size={} valid_end_offset={} corruption_reason={} corrupted={}",
             log->getFilename().c_str(),
             stopwatch.elapsedMilliseconds(),
             read_log_entries,
             read_bytes,
             start_sn,
-            last_sn,
+            next_sn,
             last_epoch,
             log_size,
-            last_entry_start_offset + last_entry_size,
-            last_entry_size,
-            last_entry_start_offset,
+            valid_end_offset,
+            corruption_reason,
             corrupted);
-
-        /// The last entry was corrupted, so corrupted last_sn is the new next_sn
-        return {last_sn, last_entry_start_offset};
-    }
     else
-    {
         LOG_INFO(
             logger,
             "End of calculating log next sn for {}, elapsed={}ms, read_log_entries={}, read_bytes={}, start_sn={}, "
@@ -219,12 +238,10 @@ LogSegment::readNextSequenceAndCheckCorruption(uint64_t start_position, int64_t 
             read_log_entries,
             read_bytes,
             start_sn,
-            last_sn + 1,
+            next_sn,
             last_epoch);
 
-        assert(last_sn >= start_sn);
-        return {last_sn + 1, last_entry_start_offset};
-    }
+    return {next_sn, valid_end_offset};
 }
 
 int LogSegment::remove()
