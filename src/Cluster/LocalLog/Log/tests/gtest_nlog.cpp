@@ -5,6 +5,8 @@
 #include <Cluster/LocalLog/Log/Log.h>
 #include <Cluster/LocalLog/Log/LogSegment.h>
 
+#include <fstream>
+
 #include <Columns/ColumnsNumber.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -22,8 +24,6 @@
 #include <Common/SipHash.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
-
-#include <fstream>
 
 #include <gtest/gtest.h>
 
