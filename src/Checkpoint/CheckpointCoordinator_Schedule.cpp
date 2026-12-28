@@ -325,6 +325,9 @@ CheckpointCoordinator::TriggerResult CheckpointCoordinator::doTriggerCheckpoint(
                     ckpt_ctx->epoch,
                     last_committed_epoch);
 
+                if (auto logstore_ckpt_ctx = ckpt_ctx->tryGetExtra<LogStoreCheckpointContext>())
+                    logstore_ckpt_ctx->force_request_full_ckpt.store(false, std::memory_order_relaxed);
+
                 resetHeavyCheckpointingInProgress(ckpt_ctx->qid);
                 return TriggerResult::Skipped;
             }

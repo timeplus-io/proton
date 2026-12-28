@@ -4,6 +4,8 @@
 #include <Checkpoint/LogStoreCheckpointContext.h>
 
 
+#include <Cluster/Common/ExponentialBackoff.h>
+
 #include <Common/Stopwatch.h>
 #include <Common/assert_cast.h>
 #include <Common/scope_guard_safe.h>
@@ -16,6 +18,89 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int RECOVER_CHECKPOINT_FAILED;
+extern const int INGEST_TIMEOUT;
+extern const int TIMEOUT_EXCEEDED;
+extern const int SOCKET_TIMEOUT;
+extern const int NETWORK_ERROR;
+}
+
+namespace
+{
+bool isForceFullCheckpointRequested(const CheckpointContextPtr & ckpt_ctx)
+{
+    if (auto logstore_ckpt_ctx = ckpt_ctx->tryGetExtra<LogStoreCheckpointContext>())
+        return logstore_ckpt_ctx->force_request_full_ckpt.load(std::memory_order_relaxed);
+    return false;
+}
+
+void requestFullCheckpoint(const CheckpointContextPtr & ckpt_ctx)
+{
+    if (auto logstore_ckpt_ctx = ckpt_ctx->tryGetExtra<LogStoreCheckpointContext>())
+        logstore_ckpt_ctx->force_request_full_ckpt.store(true, std::memory_order_relaxed);
+}
+
+void clearFullCheckpointRequest(const CheckpointContextPtr & ckpt_ctx)
+{
+    if (auto logstore_ckpt_ctx = ckpt_ctx->tryGetExtra<LogStoreCheckpointContext>())
+        logstore_ckpt_ctx->force_request_full_ckpt.store(false, std::memory_order_relaxed);
+}
+
+bool isRetriableCommitError(int error_code)
+{
+    return error_code == ErrorCodes::INGEST_TIMEOUT || error_code == ErrorCodes::TIMEOUT_EXCEEDED
+        || error_code == ErrorCodes::SOCKET_TIMEOUT || error_code == ErrorCodes::NETWORK_ERROR;
+}
+
+/// Try to enable incremental checkpoint from the previous epoch. If the previous checkpoint is missing,
+/// invalid or cannot be recovered, fall back to a full checkpoint instead of failing the checkpoint request.
+bool tryEnableIncremental(
+    const LoggerPtr & logger,
+    const CheckpointStorage & storage,
+    const CheckpointContextPtr & ckpt_ctx,
+    const String & key,
+    const CheckpointPtr & ckpt,
+    std::optional<CheckpointPtr> prev_ckpt = std::nullopt)
+{
+    try
+    {
+        if (!prev_ckpt)
+        {
+            auto prev_ckpt_ctx = ckpt_ctx->cloneWithEpoch(ckpt_ctx->request_ctx->last_epoch);
+            if (!storage.exists(key, prev_ckpt_ctx))
+                return true;
+            prev_ckpt = storage.recover(key, std::move(prev_ckpt_ctx));
+        }
+
+        if (!*prev_ckpt)
+            return true;
+
+        if (!ckpt->enableIncremental(std::move(*prev_ckpt)))
+        {
+            LOG_WARNING(
+                logger,
+                "Failed to enable incremental checkpoint for key={} query={} epoch={}, previous checkpoint is invalid, "
+                "fallback to full checkpoint",
+                key,
+                ckpt_ctx->qid,
+                ckpt_ctx->epoch);
+            requestFullCheckpoint(ckpt_ctx);
+            return false;
+        }
+        return true;
+    }
+    catch (...)
+    {
+        LOG_WARNING(
+            logger,
+            "Failed to recover previous checkpoint for key={} query={} epoch={}, fallback to full checkpoint: {}",
+            key,
+            ckpt_ctx->qid,
+            ckpt_ctx->epoch,
+            getCurrentExceptionMessage(true));
+        requestFullCheckpoint(ckpt_ctx);
+        return false;
+    }
+}
 }
 
 void CheckpointCoordinator::preCheckpoint(DB::CheckpointContextPtr ckpt_ctx)
@@ -77,8 +162,7 @@ void CheckpointCoordinator::checkpoint(const String & key, CheckpointPtr ckpt, C
     const auto & settings = ckpt_ctx->request_ctx->settings;
 
     bool incremental = settings->isIncremental() && ckpt->supportsIncremental() && ckpt_ctx->epoch.epoch > 1;
-    if (auto logstore_ckpt_ctx = ckpt_ctx->tryGetExtra<LogStoreCheckpointContext>();
-        logstore_ckpt_ctx && logstore_ckpt_ctx->force_request_full_ckpt)
+    if (isForceFullCheckpointRequested(ckpt_ctx))
         incremental = false;
 
     /// If the checkpoint is async, we need to checkpoint to local storage first.
@@ -88,13 +172,28 @@ void CheckpointCoordinator::checkpoint(const String & key, CheckpointPtr ckpt, C
         {
             auto prev_ckpt_ctx = ckpt_ctx->cloneWithEpoch(ckpt_ctx->request_ctx->last_epoch);
             CheckpointPtr prev_ckpt;
-            if (local_ckpt_storage->exists(key, prev_ckpt_ctx))
-                prev_ckpt = local_ckpt_storage->recover(key, prev_ckpt_ctx);
-            else if (ckpt_ctx->storage.exists(key, prev_ckpt_ctx))
-                prev_ckpt = ckpt_ctx->storage.recover(key, prev_ckpt_ctx);
+            try
+            {
+                if (local_ckpt_storage->exists(key, prev_ckpt_ctx))
+                    prev_ckpt = local_ckpt_storage->recover(key, prev_ckpt_ctx);
+                else if (ckpt_ctx->storage.exists(key, prev_ckpt_ctx))
+                    prev_ckpt = ckpt_ctx->storage.recover(key, prev_ckpt_ctx);
+            }
+            catch (...)
+            {
+                LOG_WARNING(
+                    logger,
+                    "Failed to recover previous local checkpoint for key={} query={} epoch={}, fallback to full checkpoint: {}",
+                    key,
+                    ckpt_ctx->qid,
+                    ckpt_ctx->epoch,
+                    getCurrentExceptionMessage(true));
+                requestFullCheckpoint(ckpt_ctx);
+                prev_ckpt.reset();
+            }
 
             if (prev_ckpt)
-                ckpt->enableIncremental(std::move(prev_ckpt));
+                tryEnableIncremental(logger, *local_ckpt_storage, ckpt_ctx, key, ckpt, std::move(prev_ckpt));
         }
 
         /// Always checkpoints to local storage so that we can recover from local disk fastly
@@ -110,14 +209,7 @@ void CheckpointCoordinator::checkpoint(const String & key, CheckpointPtr ckpt, C
     else
     {
         if (incremental)
-        {
-            auto prev_ckpt_ctx = ckpt_ctx->cloneWithEpoch(ckpt_ctx->request_ctx->last_epoch);
-            if (ckpt_ctx->storage.exists(key, prev_ckpt_ctx))
-            {
-                auto prev_ckpt = ckpt_ctx->storage.recover(key, std::move(prev_ckpt_ctx));
-                ckpt->enableIncremental(std::move(prev_ckpt));
-            }
-        }
+            tryEnableIncremental(logger, ckpt_ctx->storage, ckpt_ctx, key, ckpt);
 
         ckpt_ctx->storage.checkpoint(key, std::move(ckpt), ckpt_ctx);
     }
@@ -181,9 +273,41 @@ void CheckpointCoordinator::checkpointed(VersionType /*version*/, UInt32 node_id
 
 bool CheckpointCoordinator::commit(CheckpointContextPtr ckpt_ctx)
 {
-    /// Direct commit to local storage
+    /// Direct commit to local storage. If committing encounters a transient timeout or network error,
+    /// retry since repeated commit is supported (idempotent).
     chassert(ckpt_ctx->request_ctx);
-    ckpt_ctx->storage.commit(ckpt_ctx);
+
+    cluster::ExponentialBackoff backoff_ms(
+        /*initial_interval_=*/1'000,
+        /*multiplier_=*/2,
+        /*max_interval_=*/60'000,
+        /*jitter_=*/0.3);
+    size_t retry_times = 0;
+    while (true)
+    {
+        try
+        {
+            ckpt_ctx->storage.commit(ckpt_ctx);
+            break;
+        }
+        catch (const Exception & e)
+        {
+            if (!isRetriableCommitError(e.code()) || stopped.test())
+                throw;
+
+            auto wait_ms = backoff_ms.backoff(retry_times++);
+            LOG_WARNING(
+                logger,
+                "Commit of checkpoint epoch={} for query={} failed: {}, retrying after {}ms ...",
+                ckpt_ctx->epoch,
+                ckpt_ctx->qid,
+                e.what(),
+                wait_ms);
+
+            sleepForMilliseconds(wait_ms);
+        }
+    }
+
     return commitCurrentCheckpointEpochWithLock(ckpt_ctx);
 }
 
@@ -245,6 +369,7 @@ bool CheckpointCoordinator::commitCurrentCheckpointEpochWithLock(CheckpointConte
         return false;
     }
 
+    clearFullCheckpointRequest(ckpt_ctx);
     iter->second->prepareForNextEpoch();
     resetHeavyCheckpointingInProgress(ckpt_ctx->qid);
     return true;

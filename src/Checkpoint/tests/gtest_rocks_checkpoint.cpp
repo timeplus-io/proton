@@ -1,6 +1,8 @@
 #include <Checkpoint/CheckpointContext.h>
+#include <Checkpoint/FileCheckpoint.h>
 #include <Checkpoint/LocalFileSystemCheckpointStorage.h>
 #include <Checkpoint/RocksCheckpoint.h>
+#include <IO/WriteHelpers.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
 #include <Common/Rocks/RocksDB.h>
@@ -177,4 +179,43 @@ TEST(RocksCheckpoint, Incremental)
         ASSERT_TRUE(ckpt->enableIncremental(prev_ckpt));
         verify_case(ckpt, 6);
     }
+}
+
+TEST(RocksCheckpoint, IncrementalFallbackToFull)
+{
+    std::filesystem::path base_dir = "test_rocks_ckpt_incremental_fallback";
+    std::filesystem::remove_all(base_dir);
+    SCOPE_EXIT({ std::filesystem::remove_all(base_dir); });
+
+    LocalFileSystemCheckpointStorage local_fs_ckpt_storage(base_dir / "ckpt_storage");
+    rocksdb::Options options;
+    options.create_if_missing = true;
+    options.create_missing_column_families = true;
+    auto rocks = RocksDB::createOrLoadIfExists(options, base_dir / "rocks", /*ttl_sec=*/0, /*cleanup_=*/false, getLogger("rocksut"));
+    rocks->getDefaultColumnFamilyHandler()->put("k1"sv, "v1"sv);
+
+    auto ckpt_ctx
+        = std::make_shared<CheckpointContext>("qid_rocks_fallback", local_fs_ckpt_storage, reinterpret_cast<CheckpointCoordinator *>(0x1));
+    local_fs_ckpt_storage.preCheckpoint(ckpt_ctx);
+
+    /// An incompatible previous checkpoint (a FileCheckpoint) must not enable incremental mode
+    CheckpointPtr prev_ckpt = std::make_shared<FileCheckpoint>(1, [](WriteBuffer & wb) { writeStringBinary("not-rocks", wb); });
+    CheckpointPtr ckpt = std::make_shared<RocksCheckpoint>(2, rocks);
+    ASSERT_FALSE(ckpt->enableIncremental(prev_ckpt));
+    ASSERT_FALSE(ckpt->isIncremental());
+
+    /// The checkpoint must still materialize and recover as a full rocks checkpoint
+    ckpt_ctx->epoch = CheckpointEpoch{.epoch = 2};
+    local_fs_ckpt_storage.preCheckpoint(ckpt_ctx);
+    local_fs_ckpt_storage.checkpoint("key", std::move(ckpt), ckpt_ctx);
+    local_fs_ckpt_storage.commit(ckpt_ctx);
+
+    auto recovered_ckpt = local_fs_ckpt_storage.recover("key", ckpt_ctx);
+    ASSERT_EQ(recovered_ckpt->type(), CheckpointType::Rocks);
+    auto recovered_rocks_path = base_dir / "recovered_rocks";
+    std::static_pointer_cast<RocksCheckpoint>(recovered_ckpt)->recover(recovered_rocks_path);
+    rocks = RocksDB::createOrLoadIfExists(options, recovered_rocks_path, /*ttl=*/0, /*cleanup=*/false, getLogger("rocksut"));
+    std::string value;
+    ASSERT_TRUE(rocks->getDefaultColumnFamilyHandler()->tryGet("k1"sv, value));
+    ASSERT_EQ(value, "v1"sv);
 }
