@@ -348,6 +348,11 @@ public:
     /// Check if processor has state. Used for checkpointing.
     virtual bool hasState() const { return false; }
 
+    /// Check if the processor changed its state since the last checkpoint without any new data from the sources,
+    /// for example by emitting rows it had buffered. Such a change has to be checkpointed as well, otherwise the
+    /// same rows are emitted again after recovery. Called by the checkpoint thread while the pipeline is running.
+    virtual bool hasUncheckpointedStateChange() const noexcept { return false; }
+
     /// Serialize processor
     void marshal(WriteBuffer & wb) const;
 

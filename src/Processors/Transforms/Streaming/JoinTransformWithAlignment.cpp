@@ -273,6 +273,9 @@ void JoinTransformWithAlignment::work()
                 right_input.input_chunks.pop_front();
             } while (right_input.hasCompleteChunks());
 
+            if (right_input.need_buffer_data_to_align)
+                released_buffered_data_since_last_ckpt.store(true, std::memory_order_relaxed);
+
             if (left_input_in_quiesce)
             {
                 unmuteInput(left_input);
@@ -309,6 +312,9 @@ void JoinTransformWithAlignment::work()
                 left_input.input_chunks.pop_front();
             } while (left_input.hasCompleteChunks());
 
+            if (left_input.need_buffer_data_to_align)
+                released_buffered_data_since_last_ckpt.store(true, std::memory_order_relaxed);
+
             if (right_input_in_quiesce)
             {
                 unmuteInput(right_input);
@@ -338,6 +344,7 @@ void JoinTransformWithAlignment::work()
     if (left_input.ckpt_ctx && right_input.ckpt_ctx)
     {
         checkpoint(right_input.ckpt_ctx);
+        released_buffered_data_since_last_ckpt.store(false, std::memory_order_relaxed);
 
         /// Propagate request checkpoint
         output_chunks.emplace_back(output_header_chunk.clone());
