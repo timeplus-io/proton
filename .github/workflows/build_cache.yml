@@ -1,0 +1,91 @@
+name: BuildCache
+
+# Fills the compiler cache that the builds of pull requests read (see proton_ci.yml).
+# Runs once a day and builds only if develop changed since the last successful run.
+# Start it by hand on develop to refresh the cache at once.
+
+on: # yamllint disable-line rule:truthy
+  schedule:
+    - cron: '17 23 * * *'
+  workflow_dispatch:
+
+# Two builds at the same time would overwrite each other's cache.
+concurrency:
+  group: build-cache
+  cancel-in-progress: false
+
+jobs:
+  check_changes:
+    if: github.repository == 'timeplus-io/proton' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Check if develop changed since the last successful run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_sha="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build_cache.yml --branch develop --status success --limit 1 --json headSha --jq '.[0].headSha // ""')"
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" && "$last_sha" == "$GITHUB_SHA" ]]; then
+            echo "develop is still at $GITHUB_SHA, nothing to do"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Refreshing the build cache: last run ${last_sha:-none}, now $GITHUB_SHA"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  update_cache_address_x64:
+    needs: check_changes
+    if: needs.check_changes.outputs.build == 'true'
+    uses: timeplus-io/proton/.github/workflows/run_command.yml@develop
+    with:
+      ec2-instance-type: ${{ vars.X64_INSTANCE_TYPE }}
+      ec2-image-id: ${{ vars.X64_AMI }}
+      ec2-volume-size: ${{ vars.VOLUME_SIZE }}
+      submodules: 'true'
+      sanitizer: "address"
+      arch: ${{ vars.X64_ARCH }}
+      upjob: update_cache_address_x64
+      command: |
+        cd $GITHUB_WORKSPACE
+
+        # git config
+        git config user.name "proton-robot"
+        git config user.email "proton_robot@timeplus.io"
+
+        # prepare build cache; the build also works without it, it only takes longer
+        CACHE_FILE=cache${SANITIZER:+_}$SANITIZER${ARCH:+_}$ARCH.tar
+        mkdir -p $GITHUB_WORKSPACE/ccache
+        if aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/develop-ccache/$CACHE_FILE . && tar -xf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache; then
+          echo "Build cache restored from $CACHE_FILE"
+        else
+          echo "::warning::No usable build cache $CACHE_FILE, building from scratch"
+          rm -rf $GITHUB_WORKSPACE/ccache
+          mkdir -p $GITHUB_WORKSPACE/ccache
+        fi
+        rm -f $CACHE_FILE
+
+        # compiling; keep the options the same as in proton_ci.yml, or pull requests cannot use the cache
+        ./docker/packager/packager --package-type binary --docker-image-version clang-21 --sanitizer $SANITIZER --proton-build --enable-python-free-threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
+
+        if [ ! -f "$GITHUB_WORKSPACE/output/proton" ]; then
+          echo "Compiling proton Failed"
+          exit 127
+        fi
+
+        # save the build cache; a failure here fails the job, so that the next run tries again
+        tar -cf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache .
+        ls -lh $CACHE_FILE
+        aws s3 cp --no-progress $CACHE_FILE s3://timeplus-ci-internal/proton-oss/develop-ccache/
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET_WEST_2 }}
+      GH_PERSONAL_ACCESS_TOKEN: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
