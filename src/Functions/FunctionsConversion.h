@@ -2461,6 +2461,9 @@ public:
                             getName());
                     time_zone_arg_num = 2;
                 }
+
+                if (scale_arg_num && (!arguments[1].column || !isColumnConst(*arguments[1].column)))
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Second argument for function {} must be constant", getName());
             }
             else
             {
