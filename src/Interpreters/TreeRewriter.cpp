@@ -41,9 +41,6 @@
 #include <Parsers/ASTInterpolateElement.h>
 #include <Parsers/queryToString.h>
 #include <Parsers/ASTCreateQuery.h>
-/// proton: starts.
-#include <Parsers/QueryParameterVisitor.h>
-/// proton: ends.
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -64,6 +61,7 @@
 #include <Interpreters/Streaming/PartitionByVisitor.h>
 #include <Interpreters/Streaming/TableFunctionDescription.h>
 #include <Interpreters/Streaming/WindowCommon.h>
+#include <Parsers/QueryParameterVisitor.h>
 #include <Storages/Proxy/ProxyStream.h>
 #include <Common/ProtonCommon.h>
 /// proton: ends.
@@ -428,7 +426,10 @@ void replaceWithSumCount(String column_name, ASTFunction & func)
     {
         /// Rewrite "avg" to sumCount().1 / sumCount().2
         auto new_arg1 = makeASTFunction("tuple_element", func_base, std::make_shared<ASTLiteral>(UInt8(1)));
-        auto new_arg2 = makeASTFunction("tuple_element", func_base, std::make_shared<ASTLiteral>(UInt8(2)));
+        auto new_arg2 = makeASTFunction(
+            "CAST",
+            makeASTFunction("tuple_element", func_base, std::make_shared<ASTLiteral>(UInt8(2))),
+            std::make_shared<ASTLiteral>("float64"));
         func.name = "divide";
         exp_list->children.push_back(new_arg1);
         exp_list->children.push_back(new_arg2);
@@ -557,11 +558,16 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
             if (func && func->name == "untuple")
                 new_elements.push_back(elem);
 
-            /// removing aggregation can change number of rows, so `count()` result in outer sub-query would be wrong
-            /// proton: starts. Cannot remove aggregation if need to emit changelog
-            if (func && AggregateFunctionFactory::instance().isAggregateFunctionName(func->name)
-                && (!select_query->groupBy() || required_columns_with_duplicate_count.contains(ProtonConsts::RESERVED_DELTA_FLAG)))
-                new_elements.push_back(elem);
+            /// Removing aggregation can change number of rows, so `count()` result in outer sub-query would be wrong.
+            /// proton: starts. Keep expressions containing aggregates and do not remove them if the query has GROUP BY,
+            /// unless the changelog column is required.
+            if (func && (!select_query->groupBy() || required_columns_with_duplicate_count.contains(ProtonConsts::RESERVED_DELTA_FLAG)))
+            {
+                GetAggregatesVisitor::Data aggregate_data;
+                GetAggregatesVisitor(aggregate_data).visit(elem);
+                if (!aggregate_data.aggregates.empty())
+                    new_elements.push_back(elem);
+            }
             /// proton: ends.
         }
     }
@@ -575,9 +581,34 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
     /// (After handling unknown subcolumns)
     ///     select x, obj.a from (select x, obj.a from table)
     /// proton FIXME, we actually don't support this now.
+    auto is_untuple_result_column = [&](const String & name) {
+        for (const auto & elem : elements)
+        {
+            const auto * func = elem->as<ASTFunction>();
+            if (!func || func->name != "untuple")
+                continue;
+
+            auto alias = func->tryGetAlias();
+            if (!alias.empty())
+            {
+                String alias_prefix = alias + '.';
+                if (name.compare(0, alias_prefix.size(), alias_prefix) == 0)
+                    return true;
+            }
+            else if (func->arguments && func->arguments->children.size() == 1)
+            {
+                String element_prefix = fmt::format("tuple_element({}, ", func->arguments->children.front()->getColumnName());
+                if (name.compare(0, element_prefix.size(), element_prefix) == 0 && !name.empty() && name.back() == ')')
+                    return true;
+            }
+        }
+        return false;
+    };
+
     for (auto & [name, count] : required_columns_with_duplicate_count)
         while (count--)
-            new_elements.push_back(std::make_shared<ASTIdentifier>(name));
+            if (!is_untuple_result_column(name))
+                new_elements.push_back(std::make_shared<ASTIdentifier>(name));
     /// proton: ends.
 
     if (select_query->interpolate())

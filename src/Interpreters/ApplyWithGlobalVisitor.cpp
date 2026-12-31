@@ -1,8 +1,9 @@
 #include <Interpreters/ApplyWithGlobalVisitor.h>
+#include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTWithAlias.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -71,6 +72,8 @@ void ApplyWithGlobalVisitor::visit(
 
 void ApplyWithGlobalVisitor::visit(ASTPtr & ast)
 {
+    checkStackSize();
+
     if (ASTSelectWithUnionQuery * node_union = ast->as<ASTSelectWithUnionQuery>())
     {
         if (auto * first_select = typeid_cast<ASTSelectQuery *>(node_union->list_of_selects->children[0].get()))
@@ -95,6 +98,12 @@ void ApplyWithGlobalVisitor::visit(ASTPtr & ast)
                 }
             }
         }
+
+        /// A WITH clause may appear in a UNION nested inside a subquery. Visit the
+        /// operands recursively so that the nested UNION receives the same propagation
+        /// as a top-level UNION.
+        for (auto & child : node_union->list_of_selects->children)
+            visit(child);
     }
     else
     {
