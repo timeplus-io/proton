@@ -344,9 +344,12 @@ void JoinTransformWithAlignment::work()
 
     if (left_input.ckpt_ctx && right_input.ckpt_ctx)
     {
-        checkpoint(right_input.ckpt_ctx);
         if (hasUncheckpointedStateChange())
         {
+            /// Stay dirty until the epoch which contains these releases is committed. If it never commits, the next checkpoint
+            /// must not be skipped. Register before our own ack, since the epoch can't be committed (and the callbacks can't run)
+            /// without it. `this` is valid in the callback: the executor is held while the callbacks run, and they are not
+            /// called for a deregistered query.
             auto generation = buffered_release_generation.load(std::memory_order_relaxed);
             right_input.ckpt_ctx->registerFinishCallback([this, generation](CheckpointContextPtr) {
                 auto committed = checkpointed_release_generation.load(std::memory_order_relaxed);
@@ -357,6 +360,8 @@ void JoinTransformWithAlignment::work()
                 }
             });
         }
+
+        checkpoint(right_input.ckpt_ctx);
 
         /// Propagate request checkpoint
         output_chunks.emplace_back(output_header_chunk.clone());
