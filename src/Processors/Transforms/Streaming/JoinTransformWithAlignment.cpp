@@ -1,5 +1,6 @@
 #include <Processors/Transforms/Streaming/JoinTransformWithAlignment.h>
 
+#include <Checkpoint/CheckpointContext.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <Functions/FunctionHelpers.h>
 #include <base/scope_guard.h>
@@ -274,7 +275,7 @@ void JoinTransformWithAlignment::work()
             } while (right_input.hasCompleteChunks());
 
             if (right_input.need_buffer_data_to_align)
-                released_buffered_data_since_last_ckpt.store(true, std::memory_order_relaxed);
+                buffered_release_generation.fetch_add(1, std::memory_order_relaxed);
 
             if (left_input_in_quiesce)
             {
@@ -313,7 +314,7 @@ void JoinTransformWithAlignment::work()
             } while (left_input.hasCompleteChunks());
 
             if (left_input.need_buffer_data_to_align)
-                released_buffered_data_since_last_ckpt.store(true, std::memory_order_relaxed);
+                buffered_release_generation.fetch_add(1, std::memory_order_relaxed);
 
             if (right_input_in_quiesce)
             {
@@ -344,7 +345,18 @@ void JoinTransformWithAlignment::work()
     if (left_input.ckpt_ctx && right_input.ckpt_ctx)
     {
         checkpoint(right_input.ckpt_ctx);
-        released_buffered_data_since_last_ckpt.store(false, std::memory_order_relaxed);
+        if (hasUncheckpointedStateChange())
+        {
+            auto generation = buffered_release_generation.load(std::memory_order_relaxed);
+            right_input.ckpt_ctx->registerFinishCallback([this, generation](CheckpointContextPtr) {
+                auto committed = checkpointed_release_generation.load(std::memory_order_relaxed);
+                /// A later checkpoint's callback may have already run.
+                while (committed < generation
+                       && !checkpointed_release_generation.compare_exchange_weak(committed, generation, std::memory_order_relaxed))
+                {
+                }
+            });
+        }
 
         /// Propagate request checkpoint
         output_chunks.emplace_back(output_header_chunk.clone());
