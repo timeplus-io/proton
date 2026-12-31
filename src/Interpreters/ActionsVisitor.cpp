@@ -1,11 +1,12 @@
 #include <memory>
 
-#include <Common/quoteString.h>
-#include <Common/typeid_cast.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedString.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/ColumnWithTypeAndName.h>
+#include <Common/FieldVisitorsAccurateComparison.h>
+#include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 
 #include <Functions/grouping.h>
 #include <Functions/FunctionFactory.h>
@@ -100,6 +101,17 @@ static size_t getTypeDepth(const DataTypePtr & type)
     return 0;
 }
 
+/// Applies stricter rules than convertFieldToType:
+/// doesn't allow loss of precision with Decimals.
+static bool convertFieldToTypeStrict(const Field & from_value, const IDataType & to_type, Field & result_value)
+{
+    result_value = convertFieldToType(from_value, to_type);
+    if (Field::isDecimal(from_value.getType()) && Field::isDecimal(result_value.getType()))
+        return applyVisitor(FieldVisitorAccurateEquals{}, from_value, result_value);
+
+    return true;
+}
+
 template<typename Collection>
 static Block createBlockFromCollection(const Collection & collection, const DataTypes & types, bool transform_null_in)
 {
@@ -116,9 +128,10 @@ static Block createBlockFromCollection(const Collection & collection, const Data
     {
         if (columns_num == 1)
         {
-            auto field = convertFieldToType(value, *types[0]);
+            Field field;
+            bool is_conversion_ok = convertFieldToTypeStrict(value, *types[0], field);
             bool need_insert_null = transform_null_in && types[0]->isNullable();
-            if (!field.isNull() || need_insert_null)
+            if (is_conversion_ok && (!field.isNull() || need_insert_null))
                 columns[0]->insert(std::move(field));
         }
         else
@@ -140,7 +153,10 @@ static Block createBlockFromCollection(const Collection & collection, const Data
             size_t i = 0;
             for (; i < tuple_size; ++i)
             {
-                tuple_values[i] = convertFieldToType(tuple[i], *types[i]);
+                bool is_conversion_ok = convertFieldToTypeStrict(tuple[i], *types[i], tuple_values[i]);
+                if (!is_conversion_ok)
+                    break;
+
                 bool need_insert_null = transform_null_in && types[i]->isNullable();
                 if (tuple_values[i].isNull() && !need_insert_null)
                     break;

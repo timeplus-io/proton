@@ -690,11 +690,11 @@ public:
                 auto from_scale = datetime64_type.getScale();
                 auto scale = from_scale;
 
-                if (std::is_same_v<Transform, AddNanosecondsImpl>)
+                if (std::is_base_of_v<AddNanosecondsImpl, Transform>)
                     scale = 9;
-                else if (std::is_same_v<Transform, AddMicrosecondsImpl>)
+                else if (std::is_base_of_v<AddMicrosecondsImpl, Transform>)
                     scale = 6;
-                else if (std::is_same_v<Transform, AddMillisecondsImpl>)
+                else if (std::is_base_of_v<AddMillisecondsImpl, Transform>)
                     scale = 3;
 
                 scale = std::max(scale, from_scale);
@@ -705,11 +705,11 @@ public:
             {
                 auto scale = DataTypeDateTime64::default_scale;
 
-                if (std::is_same_v<Transform, AddNanosecondsImpl>)
+                if (std::is_base_of_v<AddNanosecondsImpl, Transform>)
                     scale = 9;
-                else if (std::is_same_v<Transform, AddMicrosecondsImpl>)
+                else if (std::is_base_of_v<AddMicrosecondsImpl, Transform>)
                     scale = 6;
-                else if (std::is_same_v<Transform, AddMillisecondsImpl>)
+                else if (std::is_base_of_v<AddMillisecondsImpl, Transform>)
                     scale = 3;
 
                 return std::make_shared<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, 2, 0));

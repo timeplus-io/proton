@@ -121,7 +121,9 @@ public:
 
             size_t next_size = current_offset + UnicodeBar::getWidthInBytes(width) + 1;
             dst_chars.resize(next_size);
-            UnicodeBar::render(width, reinterpret_cast<char *>(&dst_chars[current_offset]));
+            auto * dst = reinterpret_cast<char *>(dst_chars.data());
+            UnicodeBar::render(width, dst + current_offset, dst + next_size - 1);
+            dst[next_size - 1] = 0; /// ColumnString stores a trailing zero per row.
             current_offset = next_size;
             dst_offsets[i] = current_offset;
         }
