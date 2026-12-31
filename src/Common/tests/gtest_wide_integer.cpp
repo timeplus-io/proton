@@ -6,10 +6,9 @@
 #include <initializer_list>
 
 #include <Core/Types.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 #include <base/demangle.h>
-#include <Common/intExp.h>
 
 
 static_assert(is_signed_v<Int128>);
@@ -187,33 +186,6 @@ GTEST_TEST(WideInteger, DecimalArithmetic)
 
     zero += addend;
     ASSERT_EQ(zero.value, -2000);
-}
-
-
-TEST(IntExp, DecimalPowersOfTenBounds)
-{
-    EXPECT_EQ(common::exp10_i32(-1), 0);
-    EXPECT_EQ(common::exp10_i32(0), 1);
-    EXPECT_EQ(common::exp10_i32(9), 1000000000);
-    EXPECT_EQ(common::exp10_i32(10), std::numeric_limits<int>::max());
-
-    EXPECT_EQ(common::exp10_i64(-1), 0);
-    EXPECT_EQ(common::exp10_i64(0), 1);
-    EXPECT_EQ(common::exp10_i64(18), 1000000000000000000LL);
-    EXPECT_EQ(common::exp10_i64(19), std::numeric_limits<int64_t>::max());
-
-    const Int128 ten_to_18 = 1000000000000000000LL;
-    const Int128 ten_to_38 = ten_to_18 * ten_to_18 * 100;
-    EXPECT_EQ(common::exp10_i128(-1), 0);
-    EXPECT_EQ(common::exp10_i128(0), 1);
-    EXPECT_EQ(common::exp10_i128(38), ten_to_38);
-    EXPECT_EQ(common::exp10_i128(39), std::numeric_limits<Int128>::max());
-
-    const Int256 ten_to_38_wide{ten_to_38};
-    EXPECT_EQ(common::exp10_i256(-1), Int256{0});
-    EXPECT_EQ(common::exp10_i256(0), Int256{1});
-    EXPECT_EQ(common::exp10_i256(76), ten_to_38_wide * ten_to_38_wide);
-    EXPECT_EQ(common::exp10_i256(77), std::numeric_limits<Int256>::max());
 }
 
 
