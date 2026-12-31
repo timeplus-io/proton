@@ -2404,12 +2404,12 @@ public:
 
             if (this->getName() == "to_time")
             {
-                if (arguments.size() > 3)
+                if (arguments.empty() || arguments.size() > 3)
                 {
                     throw Exception(
                         ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                        "Number of arguments for function {} doesn't match: passed {} , should be 1, 2 or 3, should be 1 or 2. Second "
-                        "argument only make sense for timezone (string) or scale (decimal).",
+                        "Number of arguments for function {} doesn't match: passed {}, should be 1, 2 or 3. Second argument only makes sense "
+                        "for timezone (string) or scale (decimal).",
                         getName(),
                         arguments.size());
                 }
@@ -2461,6 +2461,9 @@ public:
                             getName());
                     time_zone_arg_num = 2;
                 }
+
+                if (scale_arg_num && (!arguments[1].column || !isColumnConst(*arguments[1].column)))
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Second argument for function {} must be constant", getName());
             }
             else
             {
