@@ -181,6 +181,11 @@ void TablesLoader::removeUnresolvableDependencies(bool remove_loaded)
 
 void TablesLoader::loadTablesInTopologicalOrder(ThreadPool & pool_)
 {
+    /// Compatibility setting which should be enabled by default on attach.
+    /// Otherwise server will be unable to start for some old formats of IPv4/IPv6 columns.
+    ContextMutablePtr load_context = Context::createCopy(global_context);
+    load_context->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);
+
     /// Load independent tables in parallel.
     /// Then remove loaded tables from dependency graph, find tables/dictionaries that do not have unresolved dependencies anymore,
     /// move them to the list of independent tables and load.
@@ -193,7 +198,7 @@ void TablesLoader::loadTablesInTopologicalOrder(ThreadPool & pool_)
         assert(metadata.parsed_tables.size() == tables_processed + metadata.independent_database_objects.size() + getNumberOfTablesWithDependencies());
         logDependencyGraph();
 
-        startLoadingIndependentTables(pool_, level);
+        startLoadingIndependentTables(pool_, level, load_context);
 
         TableNames new_independent_database_objects;
         for (const auto & table_name : metadata.independent_database_objects)
@@ -247,7 +252,7 @@ DependenciesInfosIter TablesLoader::removeResolvedDependency(const DependenciesI
     return metadata.dependencies_info.erase(info_it);
 }
 
-void TablesLoader::startLoadingIndependentTables(ThreadPool & pool_, size_t level)
+void TablesLoader::startLoadingIndependentTables(ThreadPool & pool_, size_t level, ContextMutablePtr load_context)
 {
     size_t total_tables = metadata.parsed_tables.size();
 
@@ -255,10 +260,12 @@ void TablesLoader::startLoadingIndependentTables(ThreadPool & pool_, size_t leve
 
     for (const auto & table_name : metadata.independent_database_objects)
     {
-        pool_.scheduleOrThrowOnError([this, total_tables, &table_name]()
-        {
+        pool_.scheduleOrThrowOnError([this, load_context, total_tables, &table_name]() {
             const auto & path_and_query = metadata.parsed_tables[table_name];
-            databases[table_name.database]->loadTableFromMetadata(global_context, table_name, path_and_query, force_restore);
+            /// proton: starts. Alerts have no AST and keep a weak reference to their context.
+            const auto & metadata_context = path_and_query.ast ? load_context : global_context;
+            /// proton: ends
+            databases[table_name.database]->loadTableFromMetadata(metadata_context, table_name, path_and_query, force_restore);
             logAboutProgress(log, ++tables_processed, total_tables, stopwatch);
         });
     }
