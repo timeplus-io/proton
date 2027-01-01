@@ -158,11 +158,13 @@ void MergeTreeDataPartWriterWide::addStreams(
         query_write_settings.use_adaptive_write_buffer = settings.use_adaptive_write_buffer_for_dynamic_subcolumns && ISerialization::isDynamicSubcolumn(substream_path, substream_path.size());
         query_write_settings.adaptive_write_buffer_initial_size = settings.adaptive_write_buffer_initial_size;
 
-        column_streams[stream_name] = std::make_unique<Stream>(
+        column_streams[stream_name] = std::make_unique<MergeTreeWriterStream>(
             stream_name,
             data_part_storage,
-            stream_name, DATA_FILE_EXTENSION,
-            stream_name, marks_file_extension,
+            stream_name,
+            DATA_FILE_EXTENSION,
+            stream_name,
+            marks_file_extension,
             compression_codec,
             max_compress_block_size,
             marks_compression_codec,
@@ -334,7 +336,7 @@ void MergeTreeDataPartWriterWide::writeSingleMark(
 
 void MergeTreeDataPartWriterWide::flushMarkToFile(const StreamNameAndMark & stream_with_mark, size_t rows_in_mark)
 {
-    Stream & stream = *column_streams[stream_with_mark.stream_name];
+    auto & stream = *column_streams[stream_with_mark.stream_name];
     WriteBuffer & marks_out = stream.compress_marks ? stream.marks_compressed_hashing : stream.marks_hashing;
 
     writeIntBinary(stream_with_mark.mark.offset_in_compressed_file, marks_out);
@@ -369,7 +371,7 @@ StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(
         if (is_offsets && offset_columns.contains(stream_name))
             return;
 
-        Stream & stream = *column_streams[stream_name];
+        auto & stream = *column_streams[stream_name];
 
         /// There could already be enough data to compress into the new block.
         if (stream.compressed_hashing.offset() >= settings.min_compress_block_size)
@@ -377,8 +379,7 @@ StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(
 
         StreamNameAndMark stream_with_mark;
         stream_with_mark.stream_name = stream_name;
-        stream_with_mark.mark.offset_in_compressed_file = stream.plain_hashing.count();
-        stream_with_mark.mark.offset_in_decompressed_block = stream.compressed_hashing.offset();
+        stream_with_mark.mark = stream.getCurrentMark();
 
         result.push_back(stream_with_mark);
     }, name_and_type.type, column_sample);

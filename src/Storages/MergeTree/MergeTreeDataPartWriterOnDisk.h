@@ -1,12 +1,13 @@
 #pragma once
 
-#include <Storages/MergeTree/IMergeTreeDataPartWriter.h>
-#include <IO/WriteBufferFromFile.h>
-#include <IO/WriteBufferFromFileBase.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <IO/HashingWriteBuffer.h>
+#include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Storages/MergeTree/IMergeTreeDataPartWriter.h>
+#include <Storages/MergeTree/MergeTreeWriterStream.h>
 
 namespace DB
 {
@@ -41,59 +42,7 @@ class MergeTreeDataPartWriterOnDisk : public IMergeTreeDataPartWriter
 public:
     using WrittenOffsetColumns = std::set<std::string>;
 
-    /// Helper class, which holds chain of buffers to write data file with marks.
-    /// It is used to write: one column, skip index or all columns (in compact format).
-    struct Stream
-    {
-        Stream(
-            const String & escaped_column_name_,
-            const MutableDataPartStoragePtr & data_part_storage,
-            const String & data_path_,
-            const std::string & data_file_extension_,
-            const std::string & marks_path_,
-            const std::string & marks_file_extension_,
-            const CompressionCodecPtr & compression_codec_,
-            size_t max_compress_block_size_,
-            const CompressionCodecPtr & marks_compression_codec_,
-            size_t marks_compress_block_size_,
-            const WriteSettings & query_write_settings);
-            
-        ~Stream()
-        {
-            plain_file.reset();
-            marks_file.reset();
-        }
-
-        String escaped_column_name;
-        std::string data_file_extension;
-        std::string marks_file_extension;
-
-        /// compressed_hashing -> compressor -> plain_hashing -> plain_file
-        std::unique_ptr<WriteBufferFromFileBase> plain_file;
-        HashingWriteBuffer plain_hashing;
-        CompressedWriteBuffer compressor;
-        HashingWriteBuffer compressed_hashing;
-
-        /// marks_compressed_hashing -> marks_compressor -> marks_hashing -> marks_file
-        std::unique_ptr<WriteBufferFromFileBase> marks_file;
-        HashingWriteBuffer marks_hashing;
-        CompressedWriteBuffer marks_compressor;
-        HashingWriteBuffer marks_compressed_hashing;
-        bool compress_marks;
-
-        bool is_prefinalized = false;
-
-        void preFinalize();
-
-        void finalize();
-        void cancel() noexcept;
-
-        void sync() const;
-
-        void addToChecksums(MergeTreeDataPartChecksums & checksums);
-    };
-
-    using StreamPtr = std::unique_ptr<Stream>;
+    using StreamPtr = std::unique_ptr<MergeTreeWriterStream>;
 
     MergeTreeDataPartWriterOnDisk(
         const String & data_part_name_,
