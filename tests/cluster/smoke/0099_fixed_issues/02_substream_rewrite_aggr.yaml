@@ -69,12 +69,14 @@ steps:
   
   - type: check
     target_name: 9900
+    mode: random
     expected_result:
       - [1, [1], [2], [2]]
       - [2, [1], [2], [1]]
 
   - type: check
     target_name: 9901
+    mode: random
     expected_result:
       - [1, [1], [2], [2]]
       - [2, [1], [2], [1]]
