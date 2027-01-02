@@ -105,11 +105,17 @@ jobs:
         # update build info
         ./release --test --version dev
 
-        # prepare build cache
-        aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/cache${SANITIZER:+_}$SANITIZER${ARCH:+_}$ARCH.tar.gz .
-        mkdir $GITHUB_WORKSPACE/ccache
-        tar -zxf ./cache${SANITIZER:+_}$SANITIZER${ARCH:+_}$ARCH.tar.gz -C $GITHUB_WORKSPACE/ccache
-        rm cache${SANITIZER:+_}$SANITIZER${ARCH:+_}$ARCH.tar.gz
+        # prepare build cache; the build also works without it, it only takes longer
+        CACHE_FILE=cache${SANITIZER:+_}$SANITIZER${ARCH:+_}$ARCH.tar
+        mkdir -p $GITHUB_WORKSPACE/ccache
+        if aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/develop-ccache/$CACHE_FILE . && tar -xf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache; then
+          echo "Build cache restored from $CACHE_FILE"
+        else
+          echo "::warning::No usable build cache $CACHE_FILE, building from scratch"
+          rm -rf $GITHUB_WORKSPACE/ccache
+          mkdir -p $GITHUB_WORKSPACE/ccache
+        fi
+        rm -f $CACHE_FILE
 
         enable_python=""
         # Free-threaded (cp314t) embedded CPython tracks python-udf: enabled when
@@ -186,11 +192,17 @@ jobs:
         # update build info
         ./release --test --version dev
 
-        # prepare build cache
-        aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/cache${ARCH:+_}$ARCH.tar.gz .
-        mkdir $GITHUB_WORKSPACE/ccache
-        tar -zxf ./cache${ARCH:+_}$ARCH.tar.gz -C $GITHUB_WORKSPACE/ccache
-        rm cache${ARCH:+_}$ARCH.tar.gz
+        # prepare build cache; the build also works without it, it only takes longer
+        CACHE_FILE=cache_release${ARCH:+_}$ARCH.tar
+        mkdir -p $GITHUB_WORKSPACE/ccache
+        if aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/develop-ccache/$CACHE_FILE . && tar -xf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache; then
+          echo "Build cache restored from $CACHE_FILE"
+        else
+          echo "::warning::No usable build cache $CACHE_FILE, building from scratch"
+          rm -rf $GITHUB_WORKSPACE/ccache
+          mkdir -p $GITHUB_WORKSPACE/ccache
+        fi
+        rm -f $CACHE_FILE
 
         enable_python=""
         # Free-threaded (cp314t) embedded CPython tracks python-udf: enabled when
@@ -542,7 +554,7 @@ jobs:
           rc=0
           gtimeout 300m cmake --build ${{ env.build_directory }} || rc=$?
           if [ "$rc" = "124" ]; then
-            echo "::warning::Build exceeded the 300-minute guard. The ccache accumulated so far is uploaded by the 'Save ccache to S3' step - re-run to continue from it."
+            echo "::warning::Build exceeded the 300-minute guard. The ccache accumulated so far is uploaded by the 'Save ccache to S3' step (develop only) - re-run to continue from it."
           fi
           exit $rc
 
@@ -642,8 +654,9 @@ jobs:
       # Runs on success, build failure and the build guard alike, so even a
       # partial compile warms the next run. Placed last so a failed upload
       # cannot block the artifact steps above.
+      # Only builds of develop write the cache.
       - name: Save ccache to S3
-        if: always()
+        if: ${{ always() && github.ref == 'refs/heads/develop' }}
         run: |
           if [ -d "$CCACHE_DIR" ] && [ -n "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
             ccache -sv || true

@@ -93,11 +93,17 @@ jobs:
         git config user.name "proton-robot"
         git config user.email "proton_robot@timeplus.io"
 
-        # prepare build cache
-        aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/cache.tar.gz .
-        mkdir $GITHUB_WORKSPACE/ccache
-        tar -zxf ./cache.tar.gz -C $GITHUB_WORKSPACE/ccache
-        rm cache.tar.gz
+        # prepare build cache; the build also works without it, it only takes longer
+        CACHE_FILE=cache_release_x64.tar
+        mkdir -p $GITHUB_WORKSPACE/ccache
+        if aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/develop-ccache/$CACHE_FILE . && tar -xf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache; then
+          echo "Build cache restored from $CACHE_FILE"
+        else
+          echo "::warning::No usable build cache $CACHE_FILE, building from scratch"
+          rm -rf $GITHUB_WORKSPACE/ccache
+          mkdir -p $GITHUB_WORKSPACE/ccache
+        fi
+        rm -f $CACHE_FILE
 
         # compiling
         ./docker/packager/packager --package-type binary --docker-image-version clang-21 --build-type relwithdebinfo --proton-build --enable-python-free-threaded --enable-proton-local --cache ccache --ccache_dir $GITHUB_WORKSPACE/ccache --output-dir $GITHUB_WORKSPACE/output
@@ -169,9 +175,16 @@ jobs:
         docker push timeplus/proton:${GITHUB_SHA}_amd64
         docker push ghcr.io/timeplus-io/proton:${GITHUB_SHA}_amd64
 
-        # upload build cache
-        tar -zcf ./cache.tar.gz -C $GITHUB_WORKSPACE/ccache .
-        aws s3 cp --no-progress ./cache.tar.gz s3://timeplus-ci-internal/proton-oss/
+        # only builds of develop write the build cache; a failed upload does not fail the build
+        if [ "$GITHUB_REF" = "refs/heads/develop" ]; then
+          CACHE_FILE=cache_release_x64.tar
+          if tar -cf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache . && aws s3 cp --no-progress $CACHE_FILE s3://timeplus-ci-internal/proton-oss/develop-ccache/; then
+            echo "Build cache saved to $CACHE_FILE"
+          else
+            echo "::warning::Could not save the build cache $CACHE_FILE"
+          fi
+          rm -f $CACHE_FILE
+        fi
 
         # prepare python package (free-threaded cp314t, to match the FT release binary)
         # Source: deadsnakes python3.14-nogil, same as docker/server/Dockerfile. Stock
@@ -233,11 +246,17 @@ jobs:
         git config user.name "proton-robot"
         git config user.email "proton_robot@timeplus.io"
 
-        # prepare build cache
-        aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/cache-arm.tar.gz .
-        mkdir $GITHUB_WORKSPACE/ccache
-        tar -zxf ./cache-arm.tar.gz -C $GITHUB_WORKSPACE/ccache
-        rm cache-arm.tar.gz
+        # prepare build cache; the build also works without it, it only takes longer
+        CACHE_FILE=cache_release_arm.tar
+        mkdir -p $GITHUB_WORKSPACE/ccache
+        if aws s3 cp --no-progress s3://timeplus-ci-internal/proton-oss/develop-ccache/$CACHE_FILE . && tar -xf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache; then
+          echo "Build cache restored from $CACHE_FILE"
+        else
+          echo "::warning::No usable build cache $CACHE_FILE, building from scratch"
+          rm -rf $GITHUB_WORKSPACE/ccache
+          mkdir -p $GITHUB_WORKSPACE/ccache
+        fi
+        rm -f $CACHE_FILE
 
         # compiling
         # --enable-python-free-threaded: embedded CPython is cp314t (PEP 703),
@@ -283,9 +302,16 @@ jobs:
         docker push timeplus/proton:${GITHUB_SHA}_arm64v8
         docker push ghcr.io/timeplus-io/proton:${GITHUB_SHA}_arm64v8
 
-        # upload build cache
-        tar -zcf ./cache-arm.tar.gz -C $GITHUB_WORKSPACE/ccache .
-        aws s3 cp --no-progress ./cache-arm.tar.gz s3://timeplus-ci-internal/proton-oss/
+        # only builds of develop write the build cache; a failed upload does not fail the build
+        if [ "$GITHUB_REF" = "refs/heads/develop" ]; then
+          CACHE_FILE=cache_release_arm.tar
+          if tar -cf $CACHE_FILE -C $GITHUB_WORKSPACE/ccache . && aws s3 cp --no-progress $CACHE_FILE s3://timeplus-ci-internal/proton-oss/develop-ccache/; then
+            echo "Build cache saved to $CACHE_FILE"
+          else
+            echo "::warning::Could not save the build cache $CACHE_FILE"
+          fi
+          rm -f $CACHE_FILE
+        fi
         
         mv $GITHUB_WORKSPACE/output/proton $GITHUB_WORKSPACE/$PROTON_BINARY
 
@@ -724,7 +750,7 @@ jobs:
           rc=0
           gtimeout 300m cmake --build ${{ env.build_directory }} || rc=$?
           if [ "$rc" = "124" ]; then
-            echo "::warning::Build exceeded the 300-minute guard. The ccache accumulated so far is uploaded by the 'Save ccache to S3' step - re-run to continue from it."
+            echo "::warning::Build exceeded the 300-minute guard. The ccache accumulated so far is uploaded by the 'Save ccache to S3' step (develop only) - re-run to continue from it."
           fi
           exit $rc
 
@@ -882,8 +908,9 @@ jobs:
       # Runs on success, build failure and the build guard alike, so even a
       # partial compile warms the next run. Placed last so a failed upload
       # cannot block the artifact steps above.
+      # Only builds of develop write the cache.
       - name: Save ccache to S3
-        if: always()
+        if: ${{ always() && github.ref == 'refs/heads/develop' }}
         run: |
           if [ -d "$CCACHE_DIR" ] && [ -n "$(ls -A "$CCACHE_DIR" 2>/dev/null)" ]; then
             ccache -sv || true

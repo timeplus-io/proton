@@ -181,7 +181,8 @@ def parse_env_variables(build_type, compiler, sanitizer, package_type, image_typ
         result.append("CCACHE_NOHASHDIR=true")
         result.append("CCACHE_COMPILERCHECK=content")
         # proton: start.
-        result.append("CCACHE_MAXSIZE=50G")
+        # One complete build needs about 4 to 5 GB, so this keeps about two of them.
+        result.append("CCACHE_MAXSIZE=10G")
         # proton: ends.
         # result.append("CCACHE_UMASK=777")
 
