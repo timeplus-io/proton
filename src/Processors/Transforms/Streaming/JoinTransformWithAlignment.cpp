@@ -1,5 +1,6 @@
 #include <Processors/Transforms/Streaming/JoinTransformWithAlignment.h>
 
+#include <Checkpoint/CheckpointContext.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <Functions/FunctionHelpers.h>
 #include <base/scope_guard.h>
@@ -273,6 +274,9 @@ void JoinTransformWithAlignment::work()
                 right_input.input_chunks.pop_front();
             } while (right_input.hasCompleteChunks());
 
+            if (right_input.need_buffer_data_to_align)
+                buffered_release_generation.fetch_add(1, std::memory_order_relaxed);
+
             if (left_input_in_quiesce)
             {
                 unmuteInput(left_input);
@@ -309,6 +313,9 @@ void JoinTransformWithAlignment::work()
                 left_input.input_chunks.pop_front();
             } while (left_input.hasCompleteChunks());
 
+            if (left_input.need_buffer_data_to_align)
+                buffered_release_generation.fetch_add(1, std::memory_order_relaxed);
+
             if (right_input_in_quiesce)
             {
                 unmuteInput(right_input);
@@ -337,6 +344,23 @@ void JoinTransformWithAlignment::work()
 
     if (left_input.ckpt_ctx && right_input.ckpt_ctx)
     {
+        if (hasUncheckpointedStateChange())
+        {
+            /// Stay dirty until the epoch which contains these releases is committed. If it never commits, the next checkpoint
+            /// must not be skipped. Register before our own ack, since the epoch can't be committed (and the callbacks can't run)
+            /// without it. `this` is valid in the callback: the executor is held while the callbacks run, and they are not
+            /// called for a deregistered query.
+            auto generation = buffered_release_generation.load(std::memory_order_relaxed);
+            right_input.ckpt_ctx->registerFinishCallback([this, generation](CheckpointContextPtr) {
+                auto committed = checkpointed_release_generation.load(std::memory_order_relaxed);
+                /// A later checkpoint's callback may have already run.
+                while (committed < generation
+                       && !checkpointed_release_generation.compare_exchange_weak(committed, generation, std::memory_order_relaxed))
+                {
+                }
+            });
+        }
+
         checkpoint(right_input.ckpt_ctx);
 
         /// Propagate request checkpoint

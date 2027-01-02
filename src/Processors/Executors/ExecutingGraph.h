@@ -142,6 +142,8 @@ public:
     std::vector<Node *> checkpoint_trigger_nodes;
     /// Ack nodes are sink nodes which ack completion of a checkpoint
     std::vector<Node *> checkpoint_ack_nodes;
+    /// Stateful nodes, whose state may change even if the sources have no new data
+    std::vector<Node *> checkpoint_stateful_nodes;
     /// proton : ends
 
     /// IProcessor * -> processors_id (position in graph)

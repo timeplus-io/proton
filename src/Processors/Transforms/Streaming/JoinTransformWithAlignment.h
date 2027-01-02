@@ -8,6 +8,8 @@
 #include <Common/ColumnUtils.h>
 #include <Common/serde.h>
 
+#include <atomic>
+
 namespace DB::Streaming
 {
 
@@ -36,6 +38,11 @@ public:
     void work() override;
 
     bool hasState() const override { return true; }
+    bool hasUncheckpointedStateChange() const noexcept override
+    {
+        return buffered_release_generation.load(std::memory_order_relaxed)
+            > checkpointed_release_generation.load(std::memory_order_relaxed);
+    }
     void doCheckpoint(CheckpointContextPtr ckpt_ctx) override;
     void doRecover(CheckpointContextPtr ckpt_ctx) override;
 
@@ -114,6 +121,11 @@ private:
     SERDE InputPortWithData left_input;
     SERDE InputPortWithData right_input;
     bool need_propagate_heartbeat = false;
+
+    /// Buffered input data may be joined long after the sources read it (e.g. when the inputs are in quiesce).
+    /// Track releases until a checkpoint containing them commits.
+    NO_SERDE std::atomic<UInt64> buffered_release_generation = 0;
+    NO_SERDE std::atomic<UInt64> checkpointed_release_generation = 0;
 
     /// We always push output_chunks first, so we can assume no output_chunks when received request checkpoint
     NO_SERDE ChunkList output_chunks;

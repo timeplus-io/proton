@@ -141,6 +141,7 @@ void ExecutingGraph::initCheckpointNodes()
         {
             node->processor->setLogicID(logic_id++);
             processors_indices_to_serde.emplace_back(i);
+            checkpoint_stateful_nodes.push_back(node.get());
         }
 
         if (node->back_edges.empty())
@@ -187,6 +188,15 @@ bool ExecutingGraph::hasProcessedNewDataSinceLastCheckpoint() const noexcept
         if (streaming_source->hasProcessedNewDataSinceLastCheckpoint())
             return true;
     }
+
+    /// E.g. a join released its buffered rows after the last checkpoint. If we skip the checkpoint here, the last one still
+    /// has these rows buffered and they would be emitted again after recovery, no matter how long ago they were emitted.
+    for (const auto * node : checkpoint_stateful_nodes)
+    {
+        if (node->processor->hasUncheckpointedStateChange())
+            return true;
+    }
+
     return false;
 }
 

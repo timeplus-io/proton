@@ -1,0 +1,91 @@
+tags:
+- local-run
+- join processing time alignment
+- asof join
+- query state
+description: buffered left rows which are emitted after the last source data must be checkpointed, and not emitted again after recovery
+cluster:
+- p1k1
+steps:
+- type: query
+  sql: drop stream if exists test_32_buffered
+
+- type: query
+  sql: drop stream if exists test_32_buffered_vk
+
+- type: wait
+  time: 1
+
+- type: query
+  sql: create stream test_32_buffered(i int, v int)
+
+- type: query
+  sql: create stream test_32_buffered_vk(i int, v int) primary key i settings shards=3
+- type: wait
+  time: 2
+
+- type: query
+  sql: insert into test_32_buffered(i, v) values (1, 1)(1, 2);
+
+- type: query
+  sql: insert into test_32_buffered_vk(i, v) values (1, 1);
+- type: wait
+  time: 1
+
+- type: stream
+  name: 3240
+  query_id: '3240'
+  query: |
+    subscribe to with r1 as (select i as id, v from test_32_buffered), r2 as (select i as id, v from test_32_buffered_vk)
+    select r1.v, r2.v from r1 asof join r2 as r2 on r1.id = r2.id and r1.v >= r2.v and lag_behind(6s)
+    settings checkpoint_interval=1,keep_versions=2,seek_to='earliest';
+  schema:
+    - name: v
+      type: int32
+    - name: r2.v
+      type: int32
+
+# The join holds the left rows until both inputs are quiet for 3 seconds (half of the lag). No data is inserted in the
+# meantime, so the last source data is checkpointed while the rows are still buffered, and they are emitted later.
+- type: wait
+  time: 8
+
+- type: check
+  target_name: 3240
+  mode: random
+  expected_result:
+    - [1, 1]
+    - [2, 1]
+
+- type: query
+  sql: kill query where query_id = '3240'
+- type: wait
+  time: 5
+
+- type: stream
+  name: 3240-1
+  query: recover from '3240'
+  schema:
+    - name: v
+      type: int32
+    - name: r2.v
+      type: int32
+
+# Longer than the 3 seconds above, so rows which are wrongly recovered as buffered would show up before the new row
+- type: wait
+  time: 6
+
+- type: query
+  sql: insert into test_32_buffered(i, v) values (1, 3);
+- type: wait
+  time: 6
+
+- type: query
+  sql: unsubscribe to '3240'
+- type: wait
+  time: 1
+
+- type: check
+  target_name: 3240-1
+  expected_result:
+    - [3, 1]
