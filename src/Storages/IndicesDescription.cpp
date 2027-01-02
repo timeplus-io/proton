@@ -4,6 +4,7 @@
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/formatAST.h>
@@ -171,6 +172,31 @@ ExpressionActionsPtr IndicesDescription::getSingleExpressionForIndices(const Col
 
     auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, columns.getAllPhysical());
     return ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActions(false);
+}
+
+Field getFieldFromIndexArgumentAST(const ASTPtr & ast)
+{
+    if (const auto * ast_literal = ast->as<ASTLiteral>())
+        return ast_literal->value;
+    if (const auto * ast_identifier = ast->as<ASTIdentifier>())
+        return Field(ast_identifier->name());
+    /// Allow function calls as tokenizer / argument values (e.g. split_by_non_alpha(), ngrams(3)).
+    /// Serialize the full call to a string so the TokenizerFactory can re-parse it with its own logic.
+    if (ast->as<ASTFunction>())
+        return Field(serializeAST(*ast));
+    throw Exception(ErrorCodes::INCORRECT_QUERY, "Only literals and identifiers can be skip index arguments");
+}
+
+FieldVector getFieldsFromIndexArgumentsAST(const ASTPtr & arguments)
+{
+    FieldVector result;
+    if (!arguments)
+        return result;
+
+    result.reserve(arguments->children.size());
+    for (const auto & child : arguments->children)
+        result.emplace_back(getFieldFromIndexArgumentAST(child));
+    return result;
 }
 
 }

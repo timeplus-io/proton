@@ -73,4 +73,10 @@ struct IndicesDescription : public std::vector<IndexDescription>
     ExpressionActionsPtr getSingleExpressionForIndices(const ColumnsDescription & columns, ContextPtr context) const;
 };
 
+/// Converts an index argument AST (ASTLiteral or ASTIdentifier) to a Field value.
+Field getFieldFromIndexArgumentAST(const ASTPtr & ast);
+
+/// Converts all children of an arguments AST node to a FieldVector.
+FieldVector getFieldsFromIndexArgumentsAST(const ASTPtr & arguments);
+
 }
