@@ -67,6 +67,7 @@
 #include <Storages/System/StorageSystemScheduler.h>
 
 /// proton: starts.
+#include <Storages/System/StorageSystemTokenizers.h>
 #include <Storages/Stream/StorageSystemStreamSettings.h>
 #include <Storages/System/StorageSystemInputs.h>
 #include <Storages/System/StorageSystemServer.h>
@@ -170,6 +171,7 @@ void attachSystemTablesServer(ContextPtr context, IDatabase & system_database)
     attach<StorageSystemNamedCollections>(context, system_database, "named_collections");
 
     /// proton : starts
+    attach<StorageSystemTokenizers>(context, system_database, "tokenizers");
 #if USE_PYTHON_UDF
     attach<StorageSystemPythonPackageTasks>(context, system_database, "python_package_tasks");
 #endif
